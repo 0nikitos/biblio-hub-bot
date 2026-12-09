@@ -70,24 +70,24 @@ FACTIONS = [
 ]
 FACTIONS_RU = {
     "High Elves": "Высшие эльфы",
-    "Banner Lords": "Лорды знамён",
+    "Banner Lords": "Баннереты",
     "Sacred Order": "Священный орден",
     "Barbarians": "Варвары",
     "Ogryn Tribes": "Племена огринов",
     "Lizardmen": "Ящеролюды",
-    "Skinwalkers": "Скиноходы",
+    "Skinwalkers": "Оборотни",
     "Orcs": "Орки",
-    "Demonspawn": "Порождения демонов",
+    "Demonspawn": "Демоны",
     "Undead Hordes": "Орды нежити",
     "Dark Elves": "Тёмные эльфы",
-    "Knight Revenant": "Рыцари-призраки",
-    "Shadowkin": "Теневики",
-    "Dwarves": "Гномы",
+    "Knight Revenant": "Отступники",
+    "Shadowkin": "Воины Сумрака",
+    "Dwarves": "Дворфы",
 }
 ELEMENTS = ["Magic", "Force", "Spirit", "Void"]
-ELEMENTS_RU = {"Magic": "Магия", "Force": "Сила", "Spirit": "Дух", "Void": "Пустота"}
+ELEMENTS_RU = {"Magic": "Магия", "Force": "Сила", "Spirit": "Дух", "Void": "Темные"}
 ROLES = ["Attack", "Defense", "HP", "Support"]
-BASE_STATS = ("HP", "ATK", "DEF", "SPD", "ACC", "RES", "CDMG")
+BASE_STATS = ("HP", "ATK", "DEF","SPD","CRT","CDMG" ,"RES","ACC" )
 
 PAGE_SIZE = 10
 
@@ -1681,7 +1681,7 @@ async def handle_api_upload(request: web.Request):
             msg = await _bot_instance.send_photo(
                 chat_id=ADMIN_ID,
                 photo=BufferedInputFile(data, filename="guide_image.jpg"),
-                caption="📖 Картинка для гайда"
+                caption="Картинка для гайда"
             )
             file_id = msg.photo[-1].file_id
         except Exception as e:

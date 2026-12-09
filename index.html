@@ -68,6 +68,7 @@
   .btn{width:100%;padding:12px;border-radius:10px;border:none;background:var(--accent);
     color:#000;font-weight:700;font-size:14px;margin-top:6px;cursor:pointer;font-family:inherit}
   .btn.secondary{background:var(--card2);color:var(--text);margin-top:8px}
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .result{background:var(--card2);border-radius:10px;padding:12px;margin-top:12px}
   .result .big{font-size:22px;font-weight:700;color:var(--accent)}
   .result .row{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:4px}
@@ -297,19 +298,44 @@ function authHeaders(extra){
   return headers;
 }
 
-async function saveToGist(action, payload){
-  if(!apiConfigured()) return {ok:false, error:"API не настроен"};
+// Универсальная функция запроса с защитой от не-JSON ответов и таймаутов
+async function apiRequest(endpoint, options = {}) {
+  if(!apiConfigured()) throw new Error("API не настроен");
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  
   try {
-    const res = await fetch(BOT_API_URL + "/api/save", {
-      method:"POST",
+    const res = await fetch(BOT_API_URL + endpoint, { ...options, signal: controller.signal });
+    clearTimeout(timeoutId);
+    
+    const text = await res.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch(e) {
+      throw new Error(`Сервер вернул ошибку ${res.status}. Проверьте Railway.`);
+    }
+    
+    if(!res.ok) {
+      if(res.status === 403) clearAdminToken();
+      throw new Error(data.error || `Ошибка ${res.status}`);
+    }
+    return data;
+  } catch(e) {
+    clearTimeout(timeoutId);
+    if(e.name === 'AbortError') throw new Error("Превышено время ожидания");
+    throw e;
+  }
+}
+
+async function saveToGist(action, payload){
+  try {
+    const data = await apiRequest("/api/save", {
+      method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({action, ...payload})
     });
-    const data = await res.json();
-    if(!data.ok){
-      if(res.status === 403) clearAdminToken();
-      throw new Error(data.error || "unknown error");
-    }
+    if(!data.ok) throw new Error(data.error || "unknown error");
     if(Array.isArray(data.champions)){
       CHAMPIONS = data.champions;
       dataSource = "gist";
@@ -317,19 +343,17 @@ async function saveToGist(action, payload){
     }
     return {ok:true, id: data.id};
   } catch(e){
-    return {ok:false, error: String(e.message || e)};
+    return {ok:false, error: e.message};
   }
 }
 
 async function saveGuideToGist(action, payload){
-  if(!apiConfigured()) return {ok:false, error:"API не настроен"};
   try {
-    const res = await fetch(BOT_API_URL + "/api/save_guide", {
-      method:"POST",
+    const data = await apiRequest("/api/save_guide", {
+      method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({action, ...payload})
     });
-    const data = await res.json();
     if(!data.ok) throw new Error(data.error || "unknown error");
     if(Array.isArray(data.guides)){
       GUIDES = data.guides;
@@ -337,7 +361,7 @@ async function saveGuideToGist(action, payload){
     }
     return {ok:true, id: data.id};
   } catch(e){
-    return {ok:false, error: String(e.message || e)};
+    return {ok:false, error: e.message};
   }
 }
 
@@ -478,20 +502,24 @@ function saveLocal(){
 async function loadFromApi(){
   if(!apiConfigured()) return false;
   try {
-    const [resC, resG] = await Promise.all([
-      fetch(BOT_API_URL + "/api/champions?t=" + Date.now(), {cache:"no-store"}),
-      fetch(BOT_API_URL + "/api/guides?t=" + Date.now(), {cache:"no-store"})
-    ]);
-    if(!resC.ok || !resG.ok) throw new Error("HTTP error");
+    const resC = await fetch(BOT_API_URL + "/api/champions?t=" + Date.now(), {cache:"no-store"});
+    if(!resC.ok) throw new Error("HTTP error (champions)");
     
+    // Пытаемся загрузить гайды, но не падаем, если эндпоинта ещё нет
+    let guides = [];
+    try {
+      const resG = await fetch(BOT_API_URL + "/api/guides?t=" + Date.now(), {cache:"no-store"});
+      if(resG.ok) {
+        const dataG = await resG.json();
+        if(dataG.ok && Array.isArray(dataG.guides)) guides = dataG.guides;
+      }
+    } catch(e) { console.warn("Guides API failed, falling back to local"); }
+
     const dataC = await resC.json();
-    const dataG = await resG.json();
-    
-    if(!dataC.ok || !Array.isArray(dataC.champions)) throw new Error("Некорректный ответ чемпионов");
-    if(!dataG.ok || !Array.isArray(dataG.guides)) throw new Error("Некорректный ответ гайдов");
+    if(!dataC.ok || !Array.isArray(dataC.champions)) throw new Error("Некорректный ответ");
     
     CHAMPIONS = dataC.champions;
-    GUIDES = dataG.guides;
+    GUIDES = guides;
     dataSource = "gist";
     gistError = "";
     saveLocal();
@@ -553,7 +581,8 @@ let view="home", currentTab="champions", stack=[], searchQuery="", guideFilter="
     filters={elements:new Set(),roles:new Set(),factions:new Set()}, filterPanelOpen=false,
     openAbilities=new Set(), buildOpen=false, 
     adminEditing=null, adminSkills=[], adminIsNew=false,
-    adminGuideEditing=null, adminGuideIsNew=false, adminSection="champions";
+    adminGuideEditing=null, adminGuideIsNew=false, adminSection="champions",
+    isSavingChamp = false, isSavingGuide = false, isUploadingImage = false;
 
 function goHome(){ view="home"; stack=[]; searchQuery=""; filterPanelOpen=false;
   openAbilities.clear(); buildOpen=false; adminEditing=null; adminSkills=[]; adminGuideEditing=null; render(); }
@@ -597,8 +626,9 @@ function adminAddSkill(){ adminSkills.push({name:"",mult:"",desc:""}); render();
 function adminRemoveSkill(i){ adminSkills.splice(i,1); render(); }
 
 async function adminSaveForm(){
-  if(!isAdmin()) return;
+  if(!isAdmin() || !adminEditing || isSavingChamp) return;
   if(!adminEditing.name.trim()){ showToast("Введите имя"); return; }
+  
   adminEditing.skills = adminSkills.filter(s=>s.name.trim());
 
   if(!apiConfigured()){
@@ -617,8 +647,11 @@ async function adminSaveForm(){
     return;
   }
 
+  isSavingChamp = true;
   showToast("Сохраняю в Gist...");
+  
   const result = await saveToGist("upsert", {champion: adminEditing});
+  isSavingChamp = false;
 
   if(result.ok){
     const wasNew = adminIsNew;
@@ -659,7 +692,7 @@ function adminEditGuide(id) {
 function adminCancelGuide() { adminGuideEditing = null; render(); }
 
 async function adminSaveGuide() {
-  if(!isAdmin()) return;
+  if(!isAdmin() || !adminGuideEditing || isSavingGuide) return;
   if(!adminGuideEditing.title.trim()) { showToast("Введите заголовок"); return; }
   
   if(!apiConfigured()) {
@@ -676,8 +709,11 @@ async function adminSaveGuide() {
     showToast("Сохранено локально"); render(); return;
   }
 
+  isSavingGuide = true;
   showToast("Сохраняю гайд...");
   const result = await saveGuideToGist("upsert", {guide: adminGuideEditing});
+  isSavingGuide = false;
+
   if(result.ok) {
     adminGuideEditing=null; adminGuideIsNew=false;
     showToast("✅ Гайд сохранён"); render();
@@ -699,7 +735,9 @@ async function adminDeleteGuide(id) {
 }
 
 async function uploadGuideImage(input) {
-  if(!input.files || !input.files[0]) return;
+  if(!input.files || !input.files[0] || isUploadingImage) return;
+  if(!apiConfigured()) { showToast("API не настроен"); return; }
+  
   const file = input.files[0];
   const formData = new FormData();
   formData.append("file", file);
@@ -712,6 +750,7 @@ async function uploadGuideImage(input) {
     if(token) headers["X-Admin-Token"] = token;
   }
 
+  isUploadingImage = true;
   showToast("Загружаю картинку...");
   try {
     const res = await fetch(BOT_API_URL + "/api/upload", {
@@ -719,10 +758,12 @@ async function uploadGuideImage(input) {
       headers: headers,
       body: formData
     });
-    const data = await res.json();
-    if(!data.ok) throw new Error(data.error);
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch(e) { throw new Error(`Сервер вернул ошибку ${res.status}`); }
+
+    if(!data.ok) throw new Error(data.error || "unknown error");
     
-    // Вставляем тег в текстовое поле на позицию курсора
     const ta = document.getElementById("adminGuideText");
     const tag = `\n[img:${data.file_id}]\n`;
     if (ta.selectionStart || ta.selectionStart === 0) {
@@ -733,13 +774,13 @@ async function uploadGuideImage(input) {
     } else {
       ta.value += tag;
     }
-    // Обновляем состояние, чтобы сохранилось
     adminGuideEditing.text = ta.value;
     showToast("Картинка добавлена!");
   } catch(e) {
     showToast("Ошибка: " + e.message);
   } finally {
-    input.value = ""; // Сброс инпута
+    input.value = "";
+    isUploadingImage = false;
   }
 }
 
@@ -818,7 +859,7 @@ function renderHome(){
         <div class="ht-ico">${t.ico}</div><div class="ht-title">${t.title}</div>
         <div class="ht-desc">${t.desc}</div></div>`).join("")}
     </div>
-    ${dataSource === "default" ? `<div class="note">Показаны демонстрационные данные: библиотека пуста или сервер недоступен.</div>` : ``}
+    ${dataSource === "default" ? `<div class="note">Показаны демонстрационные данные.</div>` : ``}
     <a class="donate-line" href="${LINKS.praice}" target="_blank" rel="noopener">
       <span class="ico">💎</span>
       <span class="txt"><strong>Донат и услуги</strong>Бусты, сборки, кланы — прайс</span>
@@ -933,6 +974,71 @@ function renderAdminGuideForm(){
   `;
 }
 
+function renderAdminForm(){
+  const e = adminEditing;
+  const els = ["Magic","Force","Spirit","Void"];
+  const roles = ["Attack","Defense","HP","Support"];
+  const factions = getUsedFactions();
+  if(!factions.includes(e.frac)) factions.push(e.frac);
+  factions.sort();
+  const saveLabel = apiConfigured() ? "💾 Сохранить в Gist" : "💾 Сохранить локально";
+
+  return `
+    <button class="back" onclick="adminCancel()">‹ Отмена</button>
+    <h2 style="font-size:16px;margin:0 0 14px">${adminIsNew ? "Новый" : "Редактирование: " + esc(e.name)}</h2>
+    ${!apiConfigured() ? `<div class="note danger">API не настроен — сохранение будет только локальным.</div>` : ""}
+    <div class="admin-form">
+      <div class="field"><label>Имя</label><input value="${esc(e.name)}" oninput="adminEditing.name = this.value"></div>
+      <div class="row2">
+        <div class="field"><label>Стихия</label><select onchange="adminEditing.el = this.value">
+          ${els.map(x=>`<option value="${x}" ${e.el===x?'selected':''}>${elRus(x)}</option>`).join("")}
+        </select></div>
+        <div class="field"><label>Роль</label><select onchange="adminEditing.role = this.value">
+          ${roles.map(x=>`<option value="${x}" ${e.role===x?'selected':''}>${roleRus(x)}</option>`).join("")}
+        </select></div>
+      </div>
+      <div class="field"><label>Фракция</label><select onchange="adminEditing.frac = this.value">
+        ${factions.map(x=>`<option value="${x}" ${e.frac===x?'selected':''}>${fracRus(x)}</option>`).join("")}
+      </select></div>
+      <div class="field"><label>Эмодзи</label><input value="${esc(e.emoji||'')}" oninput="adminEditing.emoji = this.value" maxlength="4"></div>
+      <div class="field"><label>URL портрета</label><input value="${esc(e.portraitUrl||'')}" oninput="adminEditing.portraitUrl = this.value" placeholder="https://..."></div>
+      ${portraitSrc(e) ? `<div class="build-preview"><img src="${esc(portraitSrc(e))}" alt="portrait"></div>` : ``}
+      <div class="field"><label>Краткое описание</label><textarea oninput="adminEditing.desc = this.value">${esc(e.desc||'')}</textarea></div>
+      <div class="section-title">Базовые статы</div>
+      <div class="stats-grid">
+        ${['HP','ATK','DEF','SPD','ACC','RES','CDMG'].map(k=>`
+          <div class="field"><label>${k}</label>
+            <input type="number" value="${Number(e.base?.[k]) || 0}" oninput="adminEditing.base.${k} = +this.value || 0"></div>
+        `).join("")}
+      </div>
+      <div class="section-title">Способности (${adminSkills.length})</div>
+      ${adminSkills.map((s,i)=>`
+        <div class="skill-editor">
+          <div class="skill-editor-head"><span>Способность ${i+1}</span>
+            <button class="admin-btn danger" onclick="adminRemoveSkill(${i})">Удалить</button></div>
+          <div class="field"><label>Название</label><input value="${esc(s.name||'')}" oninput="adminSkills[${i}].name = this.value"></div>
+          <div class="field"><label>Множитель</label><input value="${esc(s.mult||'')}" oninput="adminSkills[${i}].mult = this.value"></div>
+          <div class="field"><label>Описание</label><textarea oninput="adminSkills[${i}].desc = this.value">${esc(s.desc||'')}</textarea></div>
+        </div>
+      `).join("")}
+      <button class="btn secondary" onclick="adminAddSkill()">+ Добавить способность</button>
+      <div class="section-title">Сборка</div>
+      <div class="field"><label>URL изображения сборки</label>
+        <input value="${esc(e.buildUrl||'')}" oninput="adminEditing.buildUrl = this.value; adminRefreshBuildPreview()" placeholder="https://..."></div>
+      ${buildSrc(e) ? `<div class="build-preview" id="buildPreview"><img src="${esc(buildSrc(e))}" alt="build"></div>` : `<div id="buildPreview"></div>`}
+      <div class="field" style="margin-top:10px"><label>Описание сборки</label>
+        <textarea oninput="adminEditing.buildDesc = this.value">${esc(e.buildDesc||'')}</textarea></div>
+      <button class="btn" onclick="adminSaveForm()" style="margin-top:16px">${saveLabel}</button>
+    </div>
+  `;
+}
+function adminRefreshBuildPreview(){
+  const w = document.getElementById("buildPreview"); if(!w) return;
+  const src = buildSrc(adminEditing);
+  if(src){ w.className="build-preview"; w.innerHTML = `<img src="${esc(src)}" alt="build">`; }
+  else { w.className=""; w.innerHTML=""; }
+}
+
 async function adminRefreshFromGist(){
   if(!isAdmin()) return;
   showToast("Обновляю...");
@@ -961,10 +1067,9 @@ function adminImportJSON(){
       if(data.guides && Array.isArray(data.guides)) GUIDES = data.guides;
       
       if(apiConfigured()){
+        showToast("Импортирую...");
         await saveToGist("replace", {champions: CHAMPIONS});
-        await fetch(BOT_API_URL + "/api/save_guide", {
-          method:"POST", headers: authHeaders(), body: JSON.stringify({action:"replace", guides: GUIDES})
-        });
+        await saveGuideToGist("replace", {guides: GUIDES});
         showToast("Импортировано на сервер");
       } else {
         saveLocal(); showToast("Импортировано локально");

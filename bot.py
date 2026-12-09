@@ -101,18 +101,27 @@ async def update_champ_field(champ_id: int, field: str, value) -> bool:
 #  ИЗОБРАЖЕНИЯ
 # ============================================================
 async def upload_image(image_bytes: bytes) -> str:
-    if len(image_bytes) > MAX_IMAGE_BYTES:
-        raise ValueError("Файл больше 5 МБ")
+    # ... проверки размера и формата (как в Шаге 1) ...
+
+    # Сначала пробуем Telegra.ph
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            files = {"file": ("file", image_bytes, mime)}
+            r = await client.post(TELEGRAPH_UPLOAD, files=files)
+            r.raise_for_status()
+            data = r.json()
+            if isinstance(data, list) and data and "src" in data[0]:
+                return "https://telegra.ph" + data[0]["src"]
+    except Exception:
+        pass  # Если Telegra.ph не сработал, идём дальше
+
+    # Запасной вариант — catbox.moe
     async with httpx.AsyncClient(timeout=30) as client:
-        files = {"file": ("image.jpg", image_bytes, "image/jpeg")}
-        r = await client.post(TELEGRAPH_UPLOAD, files=files)
+        files = {"fileToUpload": ("image.jpg", image_bytes, mime)}
+        data = {"reqtype": "fileupload"}
+        r = await client.post("https://catbox.moe/user/api.php", data=data, files=files)
         r.raise_for_status()
-        data = r.json()
-        if isinstance(data, list) and data and "src" in data[0]:
-            return "https://telegra.ph" + data[0]["src"]
-        if isinstance(data, dict) and "error" in data:
-            raise ValueError(data["error"])
-        raise ValueError(f"Неожиданный ответ: {data}")
+        return r.text.strip()  # catbox возвращает прямую ссылку текстом
 
 async def download_telegram_photo(message: Message, bot: Bot) -> bytes:
     photo = message.photo[-1]

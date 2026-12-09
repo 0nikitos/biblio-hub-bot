@@ -974,20 +974,21 @@ function renderAdminGuideForm(){
 }
 
 function renderAdminForm(){
-  const e = adminEditing;
+  const e = adminEditing || {};
+  e.base = e.base || {HP:0,ATK:0,DEF:0,SPD:0,ACC:0,RES:0,CDMG:0};
   const els = ["Magic","Force","Spirit","Void"];
   const roles = ["Attack","Defense","HP","Support"];
   const factions = getUsedFactions();
-  if(!factions.includes(e.frac)) factions.push(e.frac);
+  if(!factions.includes(e.frac)) factions.push(e.frac || "High Elves");
   factions.sort();
   const saveLabel = apiConfigured() ? "💾 Сохранить в Gist" : "💾 Сохранить локально";
 
   return `
     <button class="back" onclick="adminCancel()">‹ Отмена</button>
-    <h2 style="font-size:16px;margin:0 0 14px">${adminIsNew ? "Новый" : "Редактирование: " + esc(e.name)}</h2>
+    <h2 style="font-size:16px;margin:0 0 14px">${adminIsNew ? "Новый" : "Редактирование: " + esc(e.name || "")}</h2>
     ${!apiConfigured() ? `<div class="note danger">API не настроен — сохранение будет только локальным.</div>` : ""}
     <div class="admin-form">
-      <div class="field"><label>Имя</label><input value="${esc(e.name)}" oninput="adminEditing.name = this.value"></div>
+      <div class="field"><label>Имя</label><input value="${esc(e.name || '')}" oninput="adminEditing.name = this.value"></div>
       <div class="row2">
         <div class="field"><label>Стихия</label><select onchange="adminEditing.el = this.value">
           ${els.map(x=>`<option value="${x}" ${e.el===x?'selected':''}>${elRus(x)}</option>`).join("")}
@@ -1000,7 +1001,7 @@ function renderAdminForm(){
         ${factions.map(x=>`<option value="${x}" ${e.frac===x?'selected':''}>${fracRus(x)}</option>`).join("")}
       </select></div>
       <div class="field"><label>Эмодзи</label><input value="${esc(e.emoji||'')}" oninput="adminEditing.emoji = this.value" maxlength="4"></div>
-
+      
       <div class="field">
         <label>Портрет (ссылка или загрузка)</label>
         <div style="display:flex;gap:8px;margin-bottom:8px">
@@ -1017,12 +1018,12 @@ function renderAdminForm(){
       <div class="stats-grid">
         ${['HP','ATK','DEF','SPD','ACC','RES','CDMG'].map(k=>`
           <div class="field"><label>${k}</label>
-            <input type="number" value="${Number(e.base?.[k]) || 0}" oninput="adminEditing.base.${k} = +this.value || 0"></div>
+            <input type="number" value="${Number(e.base[k]) || 0}" oninput="adminEditing.base.${k} = +this.value || 0"></div>
         `).join("")}
       </div>
       
-      <div class="section-title">Способности (${adminSkills.length})</div>
-      ${adminSkills.map((s,i)=>`
+      <div class="section-title">Способности (${(adminSkills||[]).length})</div>
+      ${(adminSkills||[]).map((s,i)=>`
         <div class="skill-editor">
           <div class="skill-editor-head"><span>Способность ${i+1}</span>
             <button type="button" class="admin-btn danger" onclick="adminRemoveSkill(${i})">Удалить</button></div>

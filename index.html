@@ -1000,8 +1000,15 @@ function renderAdminForm(){
         ${factions.map(x=>`<option value="${x}" ${e.frac===x?'selected':''}>${fracRus(x)}</option>`).join("")}
       </select></div>
       <div class="field"><label>Эмодзи</label><input value="${esc(e.emoji||'')}" oninput="adminEditing.emoji = this.value" maxlength="4"></div>
-      <div class="field"><label>URL портрета</label><input value="${esc(e.portraitUrl||'')}" oninput="adminEditing.portraitUrl = this.value" placeholder="https://..."></div>
-      ${portraitSrc(e) ? `<div class="build-preview"><img src="${esc(portraitSrc(e))}" alt="portrait"></div>` : ``}
+      <div class="field">
+        <label>Портрет</label>
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <input value="${esc(e.portraitUrl||'')}" oninput="adminEditing.portraitUrl = this.value" placeholder="URL или загрузите файл" style="flex:1">
+          <button class="admin-btn" onclick="document.getElementById('portraitImageInput').click()" style="padding:10px">📷</button>
+          <input type="file" id="portraitImageInput" accept="image/*" style="display:none" onchange="uploadChampionImage(this, 'portrait')">
+        </div>
+        ${portraitSrc(e) ? `<div class="build-preview"><img src="${esc(portraitSrc(e))}" alt="portrait"></div>` : ``}
+      </div>
       <div class="field"><label>Краткое описание</label><textarea oninput="adminEditing.desc = this.value">${esc(e.desc||'')}</textarea></div>
       <div class="section-title">Базовые статы</div>
       <div class="stats-grid">
@@ -1022,13 +1029,15 @@ function renderAdminForm(){
       `).join("")}
       <button class="btn secondary" onclick="adminAddSkill()">+ Добавить способность</button>
       <div class="section-title">Сборка</div>
-      <div class="field"><label>URL изображения сборки</label>
-        <input value="${esc(e.buildUrl||'')}" oninput="adminEditing.buildUrl = this.value; adminRefreshBuildPreview()" placeholder="https://..."></div>
-      ${buildSrc(e) ? `<div class="build-preview" id="buildPreview"><img src="${esc(buildSrc(e))}" alt="build"></div>` : `<div id="buildPreview"></div>`}
-      <div class="field" style="margin-top:10px"><label>Описание сборки</label>
-        <textarea oninput="adminEditing.buildDesc = this.value">${esc(e.buildDesc||'')}</textarea></div>
-      <button class="btn" onclick="adminSaveForm()" style="margin-top:16px">${saveLabel}</button>
-    </div>
+            <div class="field">
+        <label>Изображение сборки</label>
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <input value="${esc(e.buildUrl||'')}" oninput="adminEditing.buildUrl = this.value; adminRefreshBuildPreview()" placeholder="URL или загрузите файл" style="flex:1">
+          <button class="admin-btn" onclick="document.getElementById('buildImageInput').click()" style="padding:10px">📷</button>
+          <input type="file" id="buildImageInput" accept="image/*" style="display:none" onchange="uploadChampionImage(this, 'build')">
+        </div>
+        ${buildSrc(e) ? `<div class="build-preview" id="buildPreview"><img src="${esc(buildSrc(e))}" alt="build"></div>` : `<div id="buildPreview"></div>`}
+      </div>
   `;
 }
 function adminRefreshBuildPreview(){

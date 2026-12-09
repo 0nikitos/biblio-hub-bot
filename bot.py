@@ -29,7 +29,7 @@ GIST_FILENAME = "champions.json"
 GIST_API = f"https://api.github.com/gists/{GIST_ID}"
 GH_HEADERS = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
 
-TELEGRAPH_UPLOAD = "https://telegra.ph/upload"
+TELEGRAPH_UPLOAD = "https://telegra.ph/upload?source=bugtracker"
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 FACTIONS = ["High Elves","Banner Lords","Sacred Order","Barbarians","Ogryn Tribes",

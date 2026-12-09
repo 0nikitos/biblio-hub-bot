@@ -505,7 +505,6 @@ async function loadFromApi(){
     const resC = await fetch(BOT_API_URL + "/api/champions?t=" + Date.now(), {cache:"no-store"});
     if(!resC.ok) throw new Error("HTTP error (champions)");
     
-    // Пытаемся загрузить гайды, но не падаем, если эндпоинта ещё нет
     let guides = [];
     try {
       const resG = await fetch(BOT_API_URL + "/api/guides?t=" + Date.now(), {cache:"no-store"});
@@ -734,54 +733,6 @@ async function adminDeleteGuide(id) {
   else showToast("❌ " + result.error);
 }
 
-async function uploadChampionImage(input, type) {
-  if(!input.files || !input.files[0] || isUploadingImage) return;
-  if(!apiConfigured()) { showToast("API не настроен"); return; }
-  
-  const file = input.files[0];
-  const formData = new FormData();
-  formData.append("file", file);
-
-  const headers = {};
-  const initData = window.Telegram?.WebApp?.initData || "";
-  if(initData) headers["X-Init-Data"] = initData;
-  else {
-    const token = getAdminToken();
-    if(token) headers["X-Admin-Token"] = token;
-  }
-
-  isUploadingImage = true;
-  showToast("Загружаю картинку...");
-  try {
-    const res = await fetch(BOT_API_URL + "/api/upload", {
-      method: "POST",
-      headers: headers,
-      body: formData
-    });
-    const text = await res.text();
-    let data;
-    try { data = JSON.parse(text); } catch(e) { throw new Error(`Сервер вернул ошибку ${res.status}`); }
-
-    if(!data.ok) throw new Error(data.error || "unknown error");
-    
-    if (type === 'portrait') {
-      adminEditing.portraitFileId = data.file_id;
-      adminEditing.portraitUrl = ""; // Очищаем URL, чтобы приоритет был у загруженного файла
-      adminEditing.emoji = "🖼️";
-    } else if (type === 'build') {
-      adminEditing.buildFileId = data.file_id;
-      adminEditing.buildUrl = "";
-    }
-    
-    showToast("Картинка загружена!");
-    render(); // Перерисовываем форму, чтобы показать превью
-  } catch(e) {
-    showToast("Ошибка: " + e.message);
-  } finally {
-    input.value = "";
-    isUploadingImage = false;
-  }
-}
 async function uploadGuideImage(input) {
   if(!input.files || !input.files[0] || isUploadingImage) return;
   if(!apiConfigured()) { showToast("API не настроен"); return; }
@@ -826,6 +777,55 @@ async function uploadGuideImage(input) {
     }
     adminGuideEditing.text = ta.value;
     showToast("Картинка добавлена!");
+  } catch(e) {
+    showToast("Ошибка: " + e.message);
+  } finally {
+    input.value = "";
+    isUploadingImage = false;
+  }
+}
+
+async function uploadChampionImage(input, type) {
+  if(!input.files || !input.files[0] || isUploadingImage) return;
+  if(!apiConfigured()) { showToast("API не настроен"); return; }
+  
+  const file = input.files[0];
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const headers = {};
+  const initData = window.Telegram?.WebApp?.initData || "";
+  if(initData) headers["X-Init-Data"] = initData;
+  else {
+    const token = getAdminToken();
+    if(token) headers["X-Admin-Token"] = token;
+  }
+
+  isUploadingImage = true;
+  showToast("Загружаю картинку...");
+  try {
+    const res = await fetch(BOT_API_URL + "/api/upload", {
+      method: "POST",
+      headers: headers,
+      body: formData
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch(e) { throw new Error(`Сервер вернул ошибку ${res.status}`); }
+
+    if(!data.ok) throw new Error(data.error || "unknown error");
+    
+    if (type === 'portrait') {
+      adminEditing.portraitFileId = data.file_id;
+      adminEditing.portraitUrl = ""; 
+      adminEditing.emoji = "🖼️";
+    } else if (type === 'build') {
+      adminEditing.buildFileId = data.file_id;
+      adminEditing.buildUrl = "";
+    }
+    
+    showToast("Картинка загружена!");
+    render(); 
   } catch(e) {
     showToast("Ошибка: " + e.message);
   } finally {
@@ -1012,14 +1012,14 @@ function renderAdminGuideForm(){
       <div class="field">
         <label>Текст гайда</label>
         <div style="display:flex;gap:8px;margin-bottom:8px">
-          <button class="admin-btn" onclick="document.getElementById('guideImageInput').click()" style="flex:1;padding:10px">📷 Добавить картинку</button>
+          <button type="button" class="admin-btn" onclick="document.getElementById('guideImageInput').click()" style="flex:1;padding:10px">📷 Добавить картинку</button>
           <input type="file" id="guideImageInput" accept="image/*" style="display:none" onchange="uploadGuideImage(this)">
         </div>
         <textarea id="adminGuideText" oninput="adminGuideEditing.text = this.value">${esc(e.text)}</textarea>
         <div class="note" style="margin-top:6px">Для вставки картинки нажмите кнопку выше. Она загрузится и добавит тег на место курсора.</div>
       </div>
 
-      <button class="btn" onclick="adminSaveGuide()" style="margin-top:16px">💾 Сохранить гайд</button>
+      <button type="button" class="btn" onclick="adminSaveGuide()" style="margin-top:16px">💾 Сохранить гайд</button>
     </div>
   `;
 }
@@ -1272,15 +1272,11 @@ function renderGuideDetail(id){
   
   let formattedText = esc(g.text || "");
   formattedText = formattedText.replace(/\n/g, '<br>');
+  
   formattedText = formattedText.replace(/\[img:([^\]]+)\]/g, (match, fileId) => {
-    const url = BOT_API_URL + "/api/image/" + fileId;
+    const url = apiImageUrl(fileId);
     return `<img src="${url}" style="max-width:100%; border-radius:8px; margin:10px 0; cursor:pointer;" onclick="openGuideImage('${url}')">`;
   });
-
-  return `<h1 style="font-size:20px;margin:0 0 12px">${esc(g.title)}</h1>
-    <div class="guide-content">${formattedText}</div>
-  `;
-}
 
   return `<h1 style="font-size:20px;margin:0 0 12px">${esc(g.title)}</h1>
     <div class="guide-content">${formattedText}</div>

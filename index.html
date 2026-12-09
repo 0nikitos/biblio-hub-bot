@@ -782,6 +782,57 @@ async function uploadChampionImage(input, type) {
     isUploadingImage = false;
   }
 }
+async function uploadGuideImage(input) {
+  if(!input.files || !input.files[0] || isUploadingImage) return;
+  if(!apiConfigured()) { showToast("API не настроен"); return; }
+  
+  const file = input.files[0];
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const headers = {};
+  const initData = window.Telegram?.WebApp?.initData || "";
+  if(initData) headers["X-Init-Data"] = initData;
+  else {
+    const token = getAdminToken();
+    if(token) headers["X-Admin-Token"] = token;
+  }
+
+  isUploadingImage = true;
+  showToast("Загружаю картинку...");
+  try {
+    const res = await fetch(BOT_API_URL + "/api/upload", {
+      method: "POST",
+      headers: headers,
+      body: formData
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch(e) { throw new Error(`Сервер вернул ошибку ${res.status}`); }
+
+    if(!data.ok) throw new Error(data.error || "unknown error");
+    
+    const ta = document.getElementById("adminGuideText");
+    if (!ta) throw new Error("Поле ввода текста не найдено");
+    
+    const tag = `\n[img:${data.file_id}]\n`;
+    if (ta.selectionStart || ta.selectionStart === 0) {
+      const startPos = ta.selectionStart;
+      const endPos = ta.selectionEnd;
+      ta.value = ta.value.substring(0, startPos) + tag + ta.value.substring(endPos, ta.value.length);
+      ta.selectionStart = ta.selectionEnd = startPos + tag.length;
+    } else {
+      ta.value += tag;
+    }
+    adminGuideEditing.text = ta.value;
+    showToast("Картинка добавлена!");
+  } catch(e) {
+    showToast("Ошибка: " + e.message);
+  } finally {
+    input.value = "";
+    isUploadingImage = false;
+  }
+}
 
 /* ============ РЕНДЕР ============ */
 const TAB_TITLES = {champions:"Чемпионы",guides:"Гайды",tools:"Инструменты",more:"Ещё"};
@@ -1222,10 +1273,17 @@ function renderGuideDetail(id){
   // Парсим теги [img:file_id] в картинки
   let formattedText = esc(g.text || "");
   formattedText = formattedText.replace(/\n/g, '<br>');
-  formattedText = formattedText.replace(/\[img:([A-Za-z0-9_\-=.]{5,512})\]/g, (match, fileId) => {
+  
+  // ВОТ ЭТА СТРОКА ИЗМЕНЕНА: теперь мы берем любой текст внутри [img:...]
+  formattedText = formattedText.replace(/\[img:([^\]]+)\]/g, (match, fileId) => {
     const url = BOT_API_URL + "/api/image/" + fileId;
     return `<img src="${url}" style="max-width:100%; border-radius:8px; margin:10px 0; cursor:pointer;" onclick="openGuideImage('${url}')">`;
   });
+
+  return `<h1 style="font-size:20px;margin:0 0 12px">${esc(g.title)}</h1>
+    <div class="guide-content">${formattedText}</div>
+  `;
+}
 
   return `<h1 style="font-size:20px;margin:0 0 12px">${esc(g.title)}</h1>
     <div class="guide-content">${formattedText}</div>

@@ -5,6 +5,8 @@ import httpx
 import hashlib
 import hmac
 import asyncio
+import imghdr
+import io
 from urllib.parse import parse_qsl
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
@@ -15,6 +17,7 @@ from aiogram.types import (
     Message, CallbackQuery, BufferedInputFile, InlineKeyboardButton, WebAppInfo
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+
 
 # ---------- КОНФИГ ----------
 BOT_TOKEN    = os.getenv("BOT_TOKEN", "")
@@ -101,27 +104,25 @@ async def update_champ_field(champ_id: int, field: str, value) -> bool:
 #  ИЗОБРАЖЕНИЯ
 # ============================================================
 async def upload_image(image_bytes: bytes) -> str:
-    # ... проверки размера и формата (как в Шаге 1) ...
+    if len(image_bytes) > MAX_IMAGE_BYTES:
+        raise ValueError("Файл больше 5 МБ")
 
-    # Сначала пробуем Telegra.ph
-    try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            files = {"file": ("file", image_bytes, mime)}
-            r = await client.post(TELEGRAPH_UPLOAD, files=files)
-            r.raise_for_status()
-            data = r.json()
-            if isinstance(data, list) and data and "src" in data[0]:
-                return "https://telegra.ph" + data[0]["src"]
-    except Exception:
-        pass  # Если Telegra.ph не сработал, идём дальше
+    # Определяем реальный тип изображения
+    img_type = imghdr.what(None, h=image_bytes)
+    if img_type == "png":
+        mime = "image/png"
+    elif img_type == "gif":
+        mime = "image/gif"
+    else:
+        mime = "image/jpeg"
 
-    # Запасной вариант — catbox.moe
+    # Загружаем на catbox.moe
     async with httpx.AsyncClient(timeout=30) as client:
         files = {"fileToUpload": ("image.jpg", image_bytes, mime)}
         data = {"reqtype": "fileupload"}
         r = await client.post("https://catbox.moe/user/api.php", data=data, files=files)
         r.raise_for_status()
-        return r.text.strip()  # catbox возвращает прямую ссылку текстом
+        return r.text.strip()  # catbox возвращает прямую ссылку
 
 async def download_telegram_photo(message: Message, bot: Bot) -> bytes:
     photo = message.photo[-1]

@@ -1,6 +1,6 @@
 ﻿"""Biblio Bot — Telegram-бот и HTTP-API для Mini App «Biblio Hub».
 
-Хранилище: GitHub Gist (champions.json).
+Хранилище: GitHub Gist (champions.json и admins.json).
 Транспорт: long polling (aiogram) + aiohttp на том же event loop.
 
 Переменные окружения — см. .env.example и README.md.
@@ -44,6 +44,7 @@ PORT = int(os.getenv("PORT", "8080") or 8080)
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
 
 GIST_FILENAME = "champions.json"
+ADMINS_FILENAME = "admins.json"
 GIST_API = f"https://api.github.com/gists/{GIST_ID}"
 GH_HEADERS = {
     "Authorization": f"token {GITHUB_TOKEN}",
@@ -94,6 +95,7 @@ logging.basicConfig(
 log = logging.getLogger("biblio")
 
 dp = Dispatcher()
+_admin_ids: set[int] = {ADMIN_ID} if ADMIN_ID else set()
 
 
 class AddChamp(StatesGroup):
@@ -270,6 +272,63 @@ async def gist_write(champions: list) -> None:
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.patch(GIST_API, headers=GH_HEADERS, json=body)
         response.raise_for_status()
+
+
+async def gist_admins_read() -> set[int]:
+    """Читает дополнительные ID администраторов; главный ADMIN_ID всегда включён."""
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.get(GIST_API, headers=GH_HEADERS)
+        response.raise_for_status()
+        files = response.json().get("files") or {}
+        content = (files.get(ADMINS_FILENAME) or {}).get("content")
+    if not content:
+        return {ADMIN_ID} if ADMIN_ID else set()
+    try:
+        raw_ids = json.loads(content)
+    except json.JSONDecodeError:
+        log.error("Gist содержит невалидный %s; оставляю только ADMIN_ID", ADMINS_FILENAME)
+        return {ADMIN_ID} if ADMIN_ID else set()
+    if not isinstance(raw_ids, list):
+        log.error("Файл %s должен содержать JSON-массив; оставляю только ADMIN_ID", ADMINS_FILENAME)
+        return {ADMIN_ID} if ADMIN_ID else set()
+    result = {ADMIN_ID} if ADMIN_ID else set()
+    for value in raw_ids:
+        try:
+            user_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if user_id > 0:
+            result.add(user_id)
+    return result
+
+
+async def gist_admins_write(admin_ids: set[int]) -> None:
+    payload = json.dumps(sorted(admin_ids), ensure_ascii=False, indent=2)
+    body = {"files": {ADMINS_FILENAME: {"content": payload}}}
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.patch(GIST_API, headers=GH_HEADERS, json=body)
+        response.raise_for_status()
+
+
+_admins_lock = asyncio.Lock()
+
+
+async def change_admin_id(user_id: int, add: bool) -> tuple[bool, set[int]]:
+    """Атомарно меняет список и сохраняет его в Gist до обновления памяти."""
+    global _admin_ids
+    async with _admins_lock:
+        admin_ids = await gist_admins_read()
+        if add:
+            changed = user_id not in admin_ids
+            admin_ids.add(user_id)
+        else:
+            if user_id == ADMIN_ID:
+                raise ValueError("Нельзя удалить главного администратора ADMIN_ID")
+            changed = user_id in admin_ids
+            admin_ids.discard(user_id)
+        await gist_admins_write(admin_ids)
+        _admin_ids = admin_ids
+        return changed, set(admin_ids)
 
 
 async def gist_mutate(mutator) -> list:
@@ -464,7 +523,7 @@ def kb_edit_skip(field):
 
 def is_admin(source) -> bool:
     user = getattr(source, "from_user", None)
-    return bool(user and ADMIN_ID and user.id == ADMIN_ID)
+    return bool(user and user.id in _admin_ids)
 
 
 async def deny(target):
@@ -497,6 +556,8 @@ async def cmd_start(message: Message):
             "/help — помощь\n\n"
             "📱 Mini App: см. кнопку ниже."
         )
+        if is_owner(message):
+            text += "\n\n/admins — список администраторов\n/addadmin <ID> — добавить\n/deladmin <ID> — удалить"
     else:
         text += "📱 Откройте Библиотеку кнопкой ниже."
 
@@ -516,8 +577,73 @@ async def cmd_help(message: Message):
         "Список: /list\n"
         "Бэкап: /export\n"
         "Выход из диалога: /cancel\n\n"
+        "Управление администраторами (только ADMIN_ID): /addadmin <Telegram ID>, "
+        "/deladmin <Telegram ID>, /admins\n\n"
         "Сохранения из Mini App идут через API бота — Gist обновляется сразу."
     )
+
+
+def is_owner(source) -> bool:
+    user = getattr(source, "from_user", None)
+    return bool(user and ADMIN_ID and user.id == ADMIN_ID)
+
+
+def parse_admin_id(args: str | None) -> int | None:
+    try:
+        user_id = int((args or "").strip())
+    except ValueError:
+        return None
+    return user_id if 0 < user_id < 2**63 else None
+
+
+@dp.message(Command("addadmin"))
+async def cmd_add_admin(message: Message, command: CommandObject):
+    if not is_owner(message):
+        return await message.answer("⛔ Добавлять администраторов может только главный администратор.")
+    user_id = parse_admin_id(command.args)
+    if user_id is None:
+        return await message.answer("Использование: /addadmin <Telegram ID>\nУзнать ID можно через @userinfobot.")
+    try:
+        changed, _ = await change_admin_id(user_id, add=True)
+    except Exception as error:  # noqa: BLE001
+        log.exception("Не удалось добавить администратора")
+        return await message.answer(f"❌ Не удалось сохранить список в Gist: {error}")
+    if changed:
+        await message.answer(f"✅ Пользователь {user_id} добавлен в администраторы.")
+    else:
+        await message.answer(f"Пользователь {user_id} уже является администратором.")
+
+
+@dp.message(Command("deladmin"))
+async def cmd_del_admin(message: Message, command: CommandObject):
+    if not is_owner(message):
+        return await message.answer("⛔ Удалять администраторов может только главный администратор.")
+    user_id = parse_admin_id(command.args)
+    if user_id is None:
+        return await message.answer("Использование: /deladmin <Telegram ID>")
+    try:
+        changed, _ = await change_admin_id(user_id, add=False)
+    except ValueError as error:
+        return await message.answer(f"⛔ {error}")
+    except Exception as error:  # noqa: BLE001
+        log.exception("Не удалось удалить администратора")
+        return await message.answer(f"❌ Не удалось сохранить список в Gist: {error}")
+    if changed:
+        await message.answer(f"✅ Пользователь {user_id} удалён из администраторов.")
+    else:
+        await message.answer(f"Пользователь {user_id} не найден в списке администраторов.")
+
+
+@dp.message(Command("admins"))
+async def cmd_admins(message: Message):
+    if not is_owner(message):
+        return await message.answer("⛔ Список администраторов доступен только главному администратору.")
+    try:
+        admin_ids = await gist_admins_read()
+    except Exception as error:  # noqa: BLE001
+        log.exception("Не удалось прочитать список администраторов")
+        return await message.answer(f"❌ Не удалось прочитать список из Gist: {error}")
+    await message.answer("Администраторы:\n" + "\n".join(str(user_id) for user_id in sorted(admin_ids)))
 
 
 @dp.message(Command("cancel"))
@@ -1233,7 +1359,7 @@ def _origin_allowed(origin: str) -> bool:
 def cors_headers(request: web.Request) -> dict:
     headers = {
         "Vary": "Origin",
-        "Access-Control-Allow-Headers": "Content-Type, X-Init-Data, X-Admin-Token",
+        "Access-Control-Allow-Headers": "Content-Type, X-Init-Data, X-Admin-Token, X-Admin-Pin",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Max-Age": "600",
     }
@@ -1268,20 +1394,23 @@ def issue_token(user_id: int) -> str:
     return f"{payload}.{signature}"
 
 
-def check_token(token: str) -> bool:
+def check_token(token: str) -> int | None:
     if not token:
-        return False
+        return None
     parts = token.split(".")
     if len(parts) != 3:
-        return False
+        return None
     payload = f"{parts[0]}.{parts[1]}"
     expected = hmac.new(_token_secret(), payload.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, parts[2]):
-        return False
+        return None
     try:
-        return int(parts[1]) > int(time.time())
+        user_id = int(parts[0])
+        if user_id > 0 and int(parts[1]) > int(time.time()):
+            return user_id
+        return None
     except ValueError:
-        return False
+        return None
 
 
 def verify_init_data(init_data: str, bot_token: str, max_age: int = 86400) -> tuple[bool, int]:
@@ -1315,9 +1444,10 @@ ATTEMPT_WINDOW = 60
 
 
 def rate_limited(request: web.Request) -> bool:
-    ip = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-    if not ip:
-        ip = request.remote or "unknown"
+    # Не доверяем X-Forwarded-For: клиент может подставить любой IP.
+    # За прокси здесь будет IP самого прокси; настройте доверенную обработку
+    # forwarded-заголовков на уровне инфраструктуры, если нужен лимит по клиентам.
+    ip = request.remote or "unknown"
     now = time.monotonic()
     attempts = [ts for ts in _attempts[ip] if now - ts < ATTEMPT_WINDOW]
     _attempts[ip] = attempts
@@ -1331,12 +1461,13 @@ async def authorize(request: web.Request, allow_pin: bool) -> tuple[bool, int]:
     init_data = request.headers.get("X-Init-Data", "")
     if init_data:
         ok, user_id = verify_init_data(init_data, BOT_TOKEN)
-        if ok and user_id == ADMIN_ID:
+        if ok and user_id in _admin_ids:
             return True, user_id
 
     token = request.headers.get("X-Admin-Token", "")
-    if token and check_token(token):
-        return True, ADMIN_ID
+    token_user_id = check_token(token)
+    if token_user_id is not None and token_user_id in _admin_ids:
+        return True, token_user_id
 
     if allow_pin:
         pin = request.headers.get("X-Admin-Pin", "")
@@ -1527,7 +1658,7 @@ async def start_api_server():
 #  СТАРТ
 # ============================================================
 async def main():
-    global _bot_instance
+    global _bot_instance, _admin_ids
     missing = [
         name for name, value in (
             ("BOT_TOKEN", BOT_TOKEN),
@@ -1543,6 +1674,12 @@ async def main():
 
     bot = Bot(token=BOT_TOKEN)
     _bot_instance = bot
+    try:
+        _admin_ids = await gist_admins_read()
+        log.info("Загружены администраторы: %s", len(_admin_ids))
+    except Exception:
+        _admin_ids = {ADMIN_ID} if ADMIN_ID else set()
+        log.exception("Не удалось загрузить список администраторов; доступ оставлен только ADMIN_ID")
     await start_api_server()
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())

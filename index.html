@@ -469,6 +469,18 @@ async function initData(){
 /* Хелперы */
 function esc(s){ return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 function toId(value){ const n = Number(value); return Number.isFinite(n) ? Math.trunc(n) : 0; }
+function apiImageUrl(fileId){
+  if(!fileId || !apiConfigured()) return "";
+  return BOT_API_URL + "/api/image/" + encodeURIComponent(fileId);
+}
+function portraitSrc(c){
+  if(!c) return "";
+  return c.portraitUrl || apiImageUrl(c.portraitFileId);
+}
+function buildSrc(c){
+  if(!c) return "";
+  return c.buildUrl || apiImageUrl(c.buildFileId);
+}
 function elColor(el){ return EL_COLOR[el] || "#8a8a8a"; }
 function elRus(el){ return EL_RU[el] || el; }
 function roleRus(r){ return ROLE_RU[r] || r; }
@@ -480,8 +492,9 @@ function showToast(msg){
   document.body.appendChild(t); setTimeout(()=>t.remove(), 2400);
 }
 function openLightboxFor(id){
-  const c = CHAMPIONS.find(x=>x.id===id); if(!c||!c.buildUrl) return;
-  document.getElementById("lightboxImg").src = c.buildUrl;
+  const c = CHAMPIONS.find(x=>toId(x.id)===toId(id)); if(!c) return;
+  const src = buildSrc(c); if(!src) return;
+  document.getElementById("lightboxImg").src = src;
   document.getElementById("lightbox").classList.remove("hidden");
 }
 function closeLightbox(){
@@ -521,7 +534,9 @@ function adminEditChampion(id){
   const c = CHAMPIONS.find(x=>x.id===id); if(!c) return;
   adminEditing = JSON.parse(JSON.stringify(c));
   adminEditing.portraitUrl = adminEditing.portraitUrl || "";
+  adminEditing.portraitFileId = adminEditing.portraitFileId || "";
   adminEditing.buildUrl = adminEditing.buildUrl || "";
+  adminEditing.buildFileId = adminEditing.buildFileId || "";
   adminEditing.buildDesc = adminEditing.buildDesc || "";
   adminEditing.base = adminEditing.base || {};
   for(const k of ["HP","ATK","DEF","SPD","ACC","RES","CDMG"]) adminEditing.base[k] = Number(adminEditing.base[k]) || 0;
@@ -775,7 +790,7 @@ function renderAdminList(){
       : CHAMPIONS.map(c => `
         <div class="admin-card">
           <div class="avatar">${c.emoji ? esc(c.emoji) : "❓"}</div>
-          <div class="info"><div class="n">${esc(c.name)}${c.buildUrl ? '<span class="admin-badge">🏗️</span>' : ''}</div>
+          <div class="info"><div class="n">${esc(c.name)}${(c.buildUrl || c.buildFileId) ? '<span class="admin-badge">🏗️</span>' : ''}</div>
             <div class="s">${elRus(c.el)} · ${fracRus(c.frac)} · ${roleRus(c.role)}</div></div>
           <div class="actions">
             <button class="admin-btn" onclick="adminEditChampion(${toId(c.id)})">✏️</button>
@@ -818,6 +833,7 @@ function renderAdminForm(){
       </select></div>
       <div class="field"><label>Эмодзи</label><input value="${esc(e.emoji||'')}" oninput="adminEditing.emoji = this.value" maxlength="4"></div>
       <div class="field"><label>URL портрета</label><input value="${esc(e.portraitUrl||'')}" oninput="adminEditing.portraitUrl = this.value" placeholder="https://..."></div>
+      ${portraitSrc(e) ? `<div class="build-preview"><img src="${esc(portraitSrc(e))}" alt="portrait"></div>` : ``}
       <div class="field"><label>Краткое описание</label><textarea oninput="adminEditing.desc = this.value">${esc(e.desc||'')}</textarea></div>
       <div class="section-title">Базовые статы</div>
       <div class="stats-grid">
@@ -840,7 +856,7 @@ function renderAdminForm(){
       <div class="section-title">Сборка</div>
       <div class="field"><label>URL изображения сборки</label>
         <input value="${esc(e.buildUrl||'')}" oninput="adminEditing.buildUrl = this.value; adminRefreshBuildPreview()" placeholder="https://..."></div>
-      ${e.buildUrl ? `<div class="build-preview" id="buildPreview"><img src="${esc(e.buildUrl)}" alt="build"></div>` : `<div id="buildPreview"></div>`}
+      ${buildSrc(e) ? `<div class="build-preview" id="buildPreview"><img src="${esc(buildSrc(e))}" alt="build"></div>` : `<div id="buildPreview"></div>`}
       <div class="field" style="margin-top:10px"><label>Описание сборки</label>
         <textarea oninput="adminEditing.buildDesc = this.value">${esc(e.buildDesc||'')}</textarea></div>
       <button class="btn" onclick="adminSaveForm()" style="margin-top:16px">${saveLabel}</button>
@@ -849,7 +865,8 @@ function renderAdminForm(){
 }
 function adminRefreshBuildPreview(){
   const w = document.getElementById("buildPreview"); if(!w) return;
-  if(adminEditing.buildUrl){ w.className="build-preview"; w.innerHTML = `<img src="${esc(adminEditing.buildUrl)}" alt="build">`; }
+  const src = buildSrc(adminEditing);
+  if(src){ w.className="build-preview"; w.innerHTML = `<img src="${esc(src)}" alt="build">`; }
   else { w.className=""; w.innerHTML=""; }
 }
 
@@ -889,7 +906,8 @@ function onSearch(){ searchQuery = document.getElementById("search").value; rend
 function renderChampionCard(id){
   const c = CHAMPIONS.find(x=>x.id===id); if(!c) return `<p>Не найден</p>`;
   let portrait;
-  if(c.portraitUrl) portrait = `<img src="${esc(c.portraitUrl)}" alt="${esc(c.name)}">`;
+  const portraitUrl = portraitSrc(c);
+  if(portraitUrl) portrait = `<img src="${esc(portraitUrl)}" alt="${esc(c.name)}">`;
   else portrait = `<div class="champ-portrait-emoji">${c.emoji ? esc(c.emoji) : '❓'}</div>`;
 
   const abilities = (c.skills||[]).map((s,i)=>{
@@ -908,7 +926,8 @@ function renderChampionCard(id){
   }).join("");
 
   let build;
-  if(c.buildUrl){
+  const buildUrl = buildSrc(c);
+  if(buildUrl){
     build = `<div class="build-accordion ${buildOpen?'open':''}">
       <div class="build-accordion-head" onclick="toggleBuild()">
         <div class="build-accordion-icon">🏗️</div>
@@ -917,7 +936,7 @@ function renderChampionCard(id){
         <div class="build-accordion-arrow">▾</div>
       </div>
       <div class="build-accordion-body">
-        <div class="build-img-wrap" onclick="openLightboxFor(${toId(c.id)})"><img src="${esc(c.buildUrl)}" alt="build"></div>
+        <div class="build-img-wrap" onclick="openLightboxFor(${toId(c.id)})"><img src="${esc(buildUrl)}" alt="build"></div>
         ${c.buildDesc ? `<div class="build-accordion-caption">${esc(c.buildDesc)}</div>`:""}
       </div></div>`;
   } else {

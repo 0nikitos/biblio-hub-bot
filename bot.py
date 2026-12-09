@@ -1,4 +1,4 @@
-"""Biblio Bot — Telegram-бот и HTTP-API для Mini App «Biblio Hub».
+﻿"""Biblio Bot — Telegram-бот и HTTP-API для Mini App «Biblio Hub».
 
 Хранилище: GitHub Gist (champions.json).
 Транспорт: long polling (aiogram) + aiohttp на том же event loop.
@@ -11,10 +11,10 @@ import asyncio
 import hashlib
 import hmac
 import html
-import io
 import json
 import logging
 import os
+import re
 import time
 from collections import defaultdict
 from urllib.parse import parse_qsl, urlparse
@@ -50,7 +50,6 @@ GH_HEADERS = {
     "Accept": "application/vnd.github+json",
 }
 
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_CHAMPIONS = 2000
 MAX_GIST_BYTES = 900 * 1024
 MAX_NAME = 120
@@ -146,6 +145,15 @@ def _as_url(value) -> str:
     return text
 
 
+FILE_ID_RE = re.compile(r"^[A-Za-z0-9_\-=.]{5,512}$")
+
+
+def _as_file_id(value) -> str:
+    """file_id Telegram — только base64url-подобные символы."""
+    text = _as_text(value, 300)
+    return text if FILE_ID_RE.fullmatch(text) else ""
+
+
 def sanitize_champion(raw) -> dict | None:
     """Приводит запись к известной схеме. Возвращает None, если данных нет."""
     if not isinstance(raw, dict):
@@ -195,10 +203,12 @@ def sanitize_champion(raw) -> dict | None:
         "role": role,
         "emoji": _as_text(raw.get("emoji"), 8),
         "portraitUrl": _as_url(raw.get("portraitUrl")),
+        "portraitFileId": _as_file_id(raw.get("portraitFileId")),
         "desc": _as_text(raw.get("desc"), MAX_TEXT),
         "base": base,
         "skills": skills,
         "buildUrl": _as_url(raw.get("buildUrl")),
+        "buildFileId": _as_file_id(raw.get("buildFileId")),
         "buildDesc": _as_text(raw.get("buildDesc"), MAX_TEXT),
     }
 
@@ -319,32 +329,96 @@ def guess_image_type(data: bytes) -> tuple[str, str]:
     return "jpg", "image/jpeg"
 
 
-async def upload_image(image_bytes: bytes) -> str:
-    if not image_bytes:
-        raise ValueError("Пустое изображение")
-    if len(image_bytes) > MAX_IMAGE_BYTES:
-        raise ValueError("Файл больше 5 МБ")
+_bot_instance: Bot | None = None
 
-    extension, mime = guess_image_type(image_bytes)
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(
-            "https://catbox.moe/user/api.php",
-            data={"reqtype": "fileupload"},
-            files={"fileToUpload": (f"image.{extension}", image_bytes, mime)},
+_image_cache: dict[str, tuple[bytes, str]] = {}
+_IMAGE_CACHE_MAX = 32
+_IMAGE_CACHE_BYTES = 32 * 1024 * 1024
+_IMAGE_CACHE_ITEM_MAX = 4 * 1024 * 1024
+
+
+def remember_image(file_id: str, data: bytes, mime: str) -> None:
+    if len(data) > _IMAGE_CACHE_ITEM_MAX:
+        return
+    total = sum(len(item[0]) for item in _image_cache.values())
+    while _image_cache and (len(_image_cache) >= _IMAGE_CACHE_MAX
+                            or total + len(data) > _IMAGE_CACHE_BYTES):
+        oldest = next(iter(_image_cache))
+        total -= len(_image_cache.pop(oldest)[0])
+    _image_cache[file_id] = (data, mime)
+
+
+_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+
+
+def _image_file_id(message: Message) -> str:
+    """file_id фото или картинки, отправленной файлом."""
+    if message.photo:
+        return message.photo[-1].file_id
+    document = message.document
+    if not document:
+        return ""
+    mime = (document.mime_type or "").lower()
+    name = (document.file_name or "").lower()
+    if mime.startswith("image/") or name.endswith(_IMAGE_EXTENSIONS):
+        return document.file_id
+    return ""
+
+
+def has_photo_or_document(message: Message) -> bool:
+    """Фильтр шагов, где бот ждёт портрет или картинку сборки."""
+    return bool(_image_file_id(message))
+
+
+def image_failure_text(error: Exception) -> str:
+    lowered = str(error).lower()
+    if "too big" in lowered or "too large" in lowered:
+        return (
+            "❌ Telegram не отдаёт файл больше 20 МБ. "
+            "Отправьте сжатое фото: в меню вложения выключите «Отправить как файл»."
         )
-        response.raise_for_status()
-        url = response.text.strip()
-    if not url.startswith("http"):
-        raise ValueError(f"catbox.moe отклонил загрузку: {url[:200]}")
-    return url
+    return f"❌ Не удалось получить изображение от Telegram: {error}"
 
 
-async def download_telegram_photo(message: Message, bot: Bot) -> bytes:
-    photo = message.photo[-1]
-    file = await bot.get_file(photo.file_id)
-    buffer = io.BytesIO()
-    await bot.download_file(file.file_path, buffer)
-    return buffer.getvalue()
+async def accept_incoming_image(message: Message, reply_markup=None) -> str:
+    """Проверяет вложение и забирает байты у Telegram. Пустая строка — уже ответили об ошибке."""
+    file_id = _as_file_id(_image_file_id(message))
+    if not file_id:
+        await message.answer(
+            "❌ Нужно фото или файл JPEG, PNG, WEBP или GIF.",
+            reply_markup=reply_markup,
+        )
+        return ""
+    try:
+        await load_image(file_id)
+    except Exception as error:  # noqa: BLE001 — показываем админу причину отказа Telegram
+        log.warning("Не удалось прочитать изображение: %s", error)
+        await message.answer(image_failure_text(error), reply_markup=reply_markup)
+        return ""
+    return file_id
+
+
+async def load_image(file_id: str) -> tuple[bytes, str]:
+    """Достаёт картинку из Telegram по file_id (с кэшем в памяти).
+
+    Внешний хостинг не используется: catbox.moe блокирует загрузки
+    с дата-центровых IP, поэтому файлы живут в Telegram.
+    """
+    cached = _image_cache.get(file_id)
+    if cached is not None:
+        return cached
+    if _bot_instance is None:
+        raise RuntimeError("Бот не запущен")
+    file = await _bot_instance.get_file(file_id)
+    if not file.file_path:
+        raise RuntimeError("Telegram не вернул путь к файлу")
+    buffer = await _bot_instance.download_file(file.file_path)
+    data = buffer.getvalue() if hasattr(buffer, "getvalue") else bytes(buffer)
+    if not data:
+        raise RuntimeError("Пустой файл")
+    mime = guess_image_type(data)[1]
+    remember_image(file_id, data, mime)
+    return data, mime
 
 
 # ============================================================
@@ -514,7 +588,7 @@ async def s_el(callback: CallbackQuery, state: FSMContext):
 async def s_emoji_skip(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback):
         return await deny(callback)
-    await state.update_data(emoji="🗡️", portraitUrl="")
+    await state.update_data(emoji="🗡️", portraitUrl="", portraitFileId="")
     await state.set_state(AddChamp.build)
     await callback.message.edit_text(
         "Шаг 5/6. Отправьте фото сборки или вставьте URL:",
@@ -523,24 +597,19 @@ async def s_emoji_skip(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@dp.message(AddChamp.emoji, F.photo)
-async def s_emoji_photo(message: Message, state: FSMContext, bot: Bot):
+@dp.message(AddChamp.emoji, has_photo_or_document)
+async def s_emoji_photo(message: Message, state: FSMContext):
     if not is_admin(message):
         return await deny(message)
-    await message.answer("⏳ Загружаю портрет...")
-    try:
-        image = await download_telegram_photo(message, bot)
-        url = await upload_image(image)
-        await state.update_data(emoji="🖼️", portraitUrl=url)
-        await state.set_state(AddChamp.build)
-        await message.answer(f"✅ {url}\n\nШаг 5/6. Фото сборки или URL:",
-                             reply_markup=kb_skip("build"))
-    except Exception as error:  # noqa: BLE001 — показываем оператору причину
-        log.warning("Не удалось загрузить портрет: %s", error)
-        await message.answer(
-            f"❌ {error}\n\nОтправьте эмодзи текстом или пропустите:",
-            reply_markup=kb_skip("emoji"),
-        )
+    file_id = await accept_incoming_image(message, kb_skip("emoji"))
+    if not file_id:
+        return
+    await state.update_data(emoji="🖼️", portraitFileId=file_id, portraitUrl="")
+    await state.set_state(AddChamp.build)
+    await message.answer(
+        "✅ Портрет сохранён.\n\nШаг 5/6. Фото сборки или URL:",
+        reply_markup=kb_skip("build"),
+    )
 
 
 @dp.message(AddChamp.emoji, F.text, not_a_command)
@@ -548,7 +617,7 @@ async def s_emoji_text(message: Message, state: FSMContext):
     if not is_admin(message):
         return await deny(message)
     emoji = (message.text or "🗡️").strip()[:4] or "🗡️"
-    await state.update_data(emoji=emoji, portraitUrl="")
+    await state.update_data(emoji=emoji, portraitUrl="", portraitFileId="")
     await state.set_state(AddChamp.build)
     await message.answer("Шаг 5/6. Фото сборки или URL:", reply_markup=kb_skip("build"))
 
@@ -557,30 +626,25 @@ async def s_emoji_text(message: Message, state: FSMContext):
 async def s_build_skip(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback):
         return await deny(callback)
-    await state.update_data(build_url="")
+    await state.update_data(build_url="", buildFileId="")
     await state.set_state(AddChamp.build_desc)
     await callback.message.edit_text("Шаг 6/6. Описание сборки:", reply_markup=kb_skip("build_desc"))
     await callback.answer()
 
 
-@dp.message(AddChamp.build, F.photo)
-async def s_build_photo(message: Message, state: FSMContext, bot: Bot):
+@dp.message(AddChamp.build, has_photo_or_document)
+async def s_build_photo(message: Message, state: FSMContext):
     if not is_admin(message):
         return await deny(message)
-    await message.answer("⏳ Загружаю сборку...")
-    try:
-        image = await download_telegram_photo(message, bot)
-        url = await upload_image(image)
-        await state.update_data(build_url=url)
-        await state.set_state(AddChamp.build_desc)
-        await message.answer(f"✅ {url}\n\nШаг 6/6. Описание сборки:",
-                             reply_markup=kb_skip("build_desc"))
-    except Exception as error:  # noqa: BLE001
-        log.warning("Не удалось загрузить сборку: %s", error)
-        await message.answer(
-            f"❌ {error}\n\nВставьте URL или пропустите:",
-            reply_markup=kb_skip("build_desc"),
-        )
+    file_id = await accept_incoming_image(message, kb_skip("build"))
+    if not file_id:
+        return
+    await state.update_data(build_url="", buildFileId=file_id)
+    await state.set_state(AddChamp.build_desc)
+    await message.answer(
+        "✅ Сборка сохранена.\n\nШаг 6/6. Описание сборки:",
+        reply_markup=kb_skip("build_desc"),
+    )
 
 
 @dp.message(AddChamp.build, F.text, not_a_command)
@@ -590,7 +654,7 @@ async def s_build_text(message: Message, state: FSMContext):
     url = (message.text or "").strip()
     if url and not (url.startswith("http://") or url.startswith("https://")):
         return await message.answer("URL должен начинаться с http:// или https://:")
-    await state.update_data(build_url=url[:MAX_URL])
+    await state.update_data(build_url=url[:MAX_URL], buildFileId="")
     await state.set_state(AddChamp.build_desc)
     await message.answer("Шаг 6/6. Описание сборки:", reply_markup=kb_skip("build_desc"))
 
@@ -615,14 +679,20 @@ async def s_desc_text(message: Message, state: FSMContext):
 async def show_add_confirm(target, state: FSMContext):
     data = await state.get_data()
     await state.set_state(AddChamp.confirm)
-    portrait = data["portraitUrl"] if data.get("portraitUrl") else "эмодзи " + data.get("emoji", "🗡️")
+    if data.get("portraitUrl"):
+        portrait = data["portraitUrl"]
+    elif data.get("portraitFileId"):
+        portrait = "фото из Telegram"
+    else:
+        portrait = "эмодзи " + data.get("emoji", "🗡️")
+    build = data.get("build_url") or ("фото из Telegram" if data.get("buildFileId") else "—")
     text = (
         "Проверьте:\n\n"
         f"👤 {esc(data.get('name'))}\n"
         f"🏰 {esc(FACTIONS_RU.get(data.get('frac'), data.get('frac')))}\n"
         f"🔮 {esc(ELEMENTS_RU.get(data.get('el'), data.get('el')))}\n"
         f"🖼️ {esc(portrait)}\n"
-        f"🏗️ {esc(data.get('build_url') or '—')}\n"
+        f"🏗️ {esc(build)}\n"
         f"📝 {esc(data.get('build_desc') or '—')}\n\nСохранить?"
     )
     if isinstance(target, Message):
@@ -654,11 +724,13 @@ async def s_save(callback: CallbackQuery, state: FSMContext):
             "role": "Attack",
             "emoji": data.get("emoji", "🗡️"),
             "portraitUrl": data.get("portraitUrl", ""),
+            "portraitFileId": data.get("portraitFileId", ""),
             "desc": "",
             "base": {"HP": 10000, "ATK": 1000, "DEF": 1000, "SPD": 100,
                      "ACC": 0, "RES": 20, "CDMG": 50},
             "skills": [],
             "buildUrl": data.get("build_url", ""),
+            "buildFileId": data.get("buildFileId", ""),
             "buildDesc": data.get("build_desc", ""),
         })
         if champion is None:
@@ -839,8 +911,11 @@ async def show_edit_menu(target, champ_id: int):
             await target.answer("Чемпион не найден.", show_alert=True)
         return
 
-    portrait = "🖼️ фото" if champion.get("portraitUrl") else f"эмодзи {champion.get('emoji', '?')}"
-    build = "🖼️ фото" if champion.get("buildUrl") else "—"
+    if champion.get("portraitUrl") or champion.get("portraitFileId"):
+        portrait = "🖼️ фото"
+    else:
+        portrait = f"эмодзи {champion.get('emoji', '?')}"
+    build = "🖼️ фото" if (champion.get("buildUrl") or champion.get("buildFileId")) else "—"
 
     text = (
         f"✏️ <b>{esc(champion.get('name'))}</b>\n\n"
@@ -956,21 +1031,22 @@ async def edit_element(callback: CallbackQuery, state: FSMContext):
     await show_edit_menu(callback, data["edit_id"])
 
 
-@dp.message(EditChamp.emoji, F.photo)
-async def edit_emoji_photo(message: Message, state: FSMContext, bot: Bot):
+@dp.message(EditChamp.emoji, has_photo_or_document)
+async def edit_emoji_photo(message: Message, state: FSMContext):
     if not is_admin(message):
         return await deny(message)
-    await message.answer("⏳ Загружаю...")
+    file_id = await accept_incoming_image(message, kb_edit_skip("emoji"))
+    if not file_id:
+        return
+    data = await state.get_data()
     try:
-        image = await download_telegram_photo(message, bot)
-        url = await upload_image(image)
-        data = await state.get_data()
-        await update_champ_fields(data["edit_id"], portraitUrl=url, emoji="🖼️")
-        await state.set_state(EditChamp.menu)
-        await show_edit_menu(message, data["edit_id"])
+        await update_champ_fields(data["edit_id"], portraitFileId=file_id,
+                                  portraitUrl="", emoji="🖼️")
     except Exception as error:  # noqa: BLE001
-        log.warning("Ошибка загрузки портрета: %s", error)
-        await message.answer(f"❌ {error}", reply_markup=kb_edit_skip("emoji"))
+        log.exception("Не удалось сохранить портрет")
+        return await message.answer(f"❌ Не сохранилось: {error}", reply_markup=kb_edit_skip("emoji"))
+    await state.set_state(EditChamp.menu)
+    await show_edit_menu(message, data["edit_id"])
 
 
 @dp.message(EditChamp.emoji, F.text, not_a_command)
@@ -979,26 +1055,26 @@ async def edit_emoji_text(message: Message, state: FSMContext):
         return await deny(message)
     emoji = (message.text or "🗡️").strip()[:4] or "🗡️"
     data = await state.get_data()
-    await update_champ_fields(data["edit_id"], emoji=emoji, portraitUrl="")
+    await update_champ_fields(data["edit_id"], emoji=emoji, portraitUrl="", portraitFileId="")
     await state.set_state(EditChamp.menu)
     await show_edit_menu(message, data["edit_id"])
 
 
-@dp.message(EditChamp.build, F.photo)
-async def edit_build_photo(message: Message, state: FSMContext, bot: Bot):
+@dp.message(EditChamp.build, has_photo_or_document)
+async def edit_build_photo(message: Message, state: FSMContext):
     if not is_admin(message):
         return await deny(message)
-    await message.answer("⏳ Загружаю...")
+    file_id = await accept_incoming_image(message, kb_edit_skip("build"))
+    if not file_id:
+        return
+    data = await state.get_data()
     try:
-        image = await download_telegram_photo(message, bot)
-        url = await upload_image(image)
-        data = await state.get_data()
-        await update_champ_fields(data["edit_id"], buildUrl=url)
-        await state.set_state(EditChamp.menu)
-        await show_edit_menu(message, data["edit_id"])
+        await update_champ_fields(data["edit_id"], buildFileId=file_id, buildUrl="")
     except Exception as error:  # noqa: BLE001
-        log.warning("Ошибка загрузки сборки: %s", error)
-        await message.answer(f"❌ {error}", reply_markup=kb_edit_skip("build"))
+        log.exception("Не удалось сохранить сборку")
+        return await message.answer(f"❌ Не сохранилось: {error}", reply_markup=kb_edit_skip("build"))
+    await state.set_state(EditChamp.menu)
+    await show_edit_menu(message, data["edit_id"])
 
 
 @dp.message(EditChamp.build, F.text, not_a_command)
@@ -1009,7 +1085,7 @@ async def edit_build_text(message: Message, state: FSMContext):
     if url and not (url.startswith("http://") or url.startswith("https://")):
         return await message.answer("URL должен начинаться с http:// или https://:")
     data = await state.get_data()
-    await update_champ_fields(data["edit_id"], buildUrl=url[:MAX_URL])
+    await update_champ_fields(data["edit_id"], buildUrl=url[:MAX_URL], buildFileId="")
     await state.set_state(EditChamp.menu)
     await show_edit_menu(message, data["edit_id"])
 
@@ -1035,9 +1111,9 @@ async def cb_edit_clear(callback: CallbackQuery, state: FSMContext):
         return await callback.answer("Ошибка", show_alert=True)
 
     if field == "emoji":
-        await update_champ_fields(champ_id, portraitUrl="", emoji="🗡️")
+        await update_champ_fields(champ_id, portraitUrl="", portraitFileId="", emoji="🗡️")
     elif field == "build":
-        await update_champ_fields(champ_id, buildUrl="")
+        await update_champ_fields(champ_id, buildUrl="", buildFileId="")
     elif field == "buildDesc":
         await update_champ_fields(champ_id, buildDesc="")
 
@@ -1082,6 +1158,18 @@ async def cb_delete_yes(callback: CallbackQuery, state: FSMContext):
 
 
 # ================= LIST / EXPORT =================
+@dp.message(has_photo_or_document)
+async def photo_wrong_step(message: Message):
+    """Фото вне шага портрета/сборки раньше просто пропадало."""
+    if not is_admin(message):
+        return
+    await message.answer(
+        "Сейчас фото некуда сохранить.\n"
+        "В /add оно принимается на шаге портрета и на шаге сборки.\n"
+        "В /edit откройте чемпиона и нажмите «Портрет» или «Сборка»."
+    )
+
+
 @dp.message(Command("list"))
 async def cmd_list(message: Message):
     if not is_admin(message):
@@ -1284,7 +1372,7 @@ async def handle_api_champions(request: web.Request):
     if request.method != "GET":
         return json_err(request, "method not allowed", 405)
     try:
-        champions = await gist_read()
+        champions = normalize_champions(await gist_read())
     except Exception:  # noqa: BLE001
         log.exception("Не удалось прочитать Gist")
         return json_err(request, "storage unavailable", 502)
@@ -1394,10 +1482,33 @@ async def handle_api_health(request: web.Request):
     })
 
 
+async def handle_api_image(request: web.Request):
+    """Отдаёт картинку, сохранённую в Telegram (file_id чемпиона)."""
+    if request.method == "OPTIONS":
+        return preflight(request)
+    file_id = request.match_info.get("file_id", "")
+    if not FILE_ID_RE.fullmatch(file_id):
+        return web.Response(status=400, text="bad file id")
+    try:
+        data, mime = await load_image(file_id)
+    except Exception:  # noqa: BLE001 — файл мог быть удалён или бот недоступен
+        log.warning("Не удалось отдать изображение %s", file_id[:24])
+        return web.Response(status=404, text="image not found")
+    return web.Response(
+        body=data,
+        content_type=mime,
+        headers={
+            "Cache-Control": "public, max-age=604800",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
 async def start_api_server():
     app = web.Application(client_max_size=1024 * 1024)
     app.router.add_route("*", "/api/auth", handle_api_auth)
     app.router.add_route("*", "/api/champions", handle_api_champions)
+    app.router.add_route("*", "/api/image/{file_id}", handle_api_image)
     app.router.add_route("*", "/api/save", handle_api_save)
     app.router.add_route("*", "/api/health", handle_api_health)
     runner = web.AppRunner(app)
@@ -1416,6 +1527,7 @@ async def start_api_server():
 #  СТАРТ
 # ============================================================
 async def main():
+    global _bot_instance
     missing = [
         name for name, value in (
             ("BOT_TOKEN", BOT_TOKEN),
@@ -1430,10 +1542,12 @@ async def main():
         log.warning("ADMIN_PIN не задан: вход в админку возможен только из Telegram.")
 
     bot = Bot(token=BOT_TOKEN)
+    _bot_instance = bot
     await start_api_server()
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        _bot_instance = None
         await bot.session.close()
 
 

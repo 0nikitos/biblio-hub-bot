@@ -243,8 +243,8 @@
 /* ============================================================
    🔐 АДМИН-КОНФИГ
    ============================================================ */
-const ADMIN_IDS = [];             // ВАШ TELEGRAM ID (число), например [123456789]
-const ADMIN_PIN = "biblio2026";   // ДОЛЖЕН совпадать с ADMIN_PIN на сервере бота
+const ADMIN_IDS = [443688649];             // ВАШ TELEGRAM ID (число), например [123456789]
+const ADMIN_PIN = "7/5*9-3//14e4e";   // ДОЛЖЕН совпадать с ADMIN_PIN на сервере бота
 const ADMIN_SESSION_KEY = "biblio_admin_session";
 
 /* ============================================================
@@ -252,9 +252,9 @@ const ADMIN_SESSION_KEY = "biblio_admin_session";
    Если BOT_API_URL пуст — сохранения идут только в localStorage.
    Заполните после деплоя бота на Railway.
    ============================================================ */
-const BOT_API_URL = "";           // например "https://biblio-bot.up.railway.app"
-const GIST_RAW_URL = "https://gist.githubusercontent.com/USER/ID/raw/champions.json";
-const BOT_USERNAME = "YOUR_BOT";  // без @
+const BOT_API_URL = "biblio-hub-bot-production.up.railway.app";           // например "https://biblio-bot.up.railway.app"
+const GIST_RAW_URL = "https://gist.githubusercontent.com/0nikitos/7c9c7bb2ae974cd36ac45c7704fb13ea/raw/champions.json";
+const BOT_USERNAME = "BibliHubBot";  // без @
 
 function apiConfigured(){
   return BOT_API_URL && BOT_API_URL.startsWith("http");

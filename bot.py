@@ -1771,7 +1771,7 @@ async def handle_api_image(request: web.Request):
 
 
 async def start_api_server():
-    app = web.Application(client_max_size=1024 * 1024)
+    app = web.Application(client_max_size=20 * 1024 * 1024)
     app.router.add_route("*", "/api/auth", handle_api_auth)
     app.router.add_route("*", "/api/champions", handle_api_champions)
     app.router.add_route("*", "/api/guides", handle_api_guides)

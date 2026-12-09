@@ -1,439 +1,782 @@
-import os
-import io
-import json
-import httpx
+"""Biblio Bot — Telegram-бот и HTTP-API для Mini App «Biblio Hub».
+
+Хранилище: GitHub Gist (champions.json).
+Транспорт: long polling (aiogram) + aiohttp на том же event loop.
+
+Переменные окружения — см. .env.example и README.md.
+"""
+from __future__ import annotations
+
+import asyncio
 import hashlib
 import hmac
-import asyncio
-import imghdr
+import html
 import io
-from urllib.parse import parse_qsl
+import json
+import logging
+import os
+import time
+from collections import defaultdict
+from urllib.parse import parse_qsl, urlparse
+
+import httpx
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    Message, CallbackQuery, BufferedInputFile, InlineKeyboardButton, WebAppInfo
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    Message,
+    WebAppInfo,
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-
 # ---------- КОНФИГ ----------
-BOT_TOKEN    = os.getenv("BOT_TOKEN", "")
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
-GIST_ID      = os.getenv("GIST_ID", "")
-ADMIN_ID     = int(os.getenv("ADMIN_ID", "0"))
-ADMIN_PIN    = os.getenv("ADMIN_PIN", "")
-PORT         = int(os.getenv("PORT", "8080"))
-WEBAPP_URL   = os.getenv("WEBAPP_URL", "")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
+GIST_ID = os.getenv("GIST_ID", "").strip()
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or 0)
+ADMIN_PIN = os.getenv("ADMIN_PIN", "").strip()
+PORT = int(os.getenv("PORT", "8080") or 8080)
+WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
 
 GIST_FILENAME = "champions.json"
 GIST_API = f"https://api.github.com/gists/{GIST_ID}"
-GH_HEADERS = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
-
-TELEGRAPH_UPLOAD = "https://telegra.ph/upload?source=bugtracker"
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
-
-FACTIONS = ["High Elves","Banner Lords","Sacred Order","Barbarians","Ogryn Tribes",
-            "Lizardmen","Skinwalkers","Orcs","Demonspawn","Undead Hordes",
-            "Dark Elves","Knight Revenant","Shadowkin","Dwarves"]
-FACTIONS_RU = {
-    "High Elves":"Высшие эльфы","Banner Lords":"Лорды знамён","Sacred Order":"Священный орден",
-    "Barbarians":"Варвары","Ogryn Tribes":"Племена огринов","Lizardmen":"Ящеролюды",
-    "Skinwalkers":"Скиноходы","Orcs":"Орки","Demonspawn":"Порождения демонов",
-    "Undead Hordes":"Орды нежити","Dark Elves":"Тёмные эльфы","Knight Revenant":"Рыцари-призраки",
-    "Shadowkin":"Теневики","Dwarves":"Гномы"
+GH_HEADERS = {
+    "Authorization": f"token {GITHUB_TOKEN}",
+    "Accept": "application/vnd.github+json",
 }
-ELEMENTS = ["Magic","Force","Spirit","Void"]
-ELEMENTS_RU = {"Magic":"Магия","Force":"Сила","Spirit":"Дух","Void":"Пустота"}
+
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_CHAMPIONS = 2000
+MAX_GIST_BYTES = 900 * 1024
+MAX_NAME = 120
+MAX_TEXT = 2000
+MAX_URL = 2000
+MAX_SKILLS = 30
+
+TOKEN_TTL = 8 * 3600  # срок жизни админ-токена, сек
+
+FACTIONS = [
+    "High Elves", "Banner Lords", "Sacred Order", "Barbarians", "Ogryn Tribes",
+    "Lizardmen", "Skinwalkers", "Orcs", "Demonspawn", "Undead Hordes",
+    "Dark Elves", "Knight Revenant", "Shadowkin", "Dwarves",
+]
+FACTIONS_RU = {
+    "High Elves": "Высшие эльфы",
+    "Banner Lords": "Лорды знамён",
+    "Sacred Order": "Священный орден",
+    "Barbarians": "Варвары",
+    "Ogryn Tribes": "Племена огринов",
+    "Lizardmen": "Ящеролюды",
+    "Skinwalkers": "Скиноходы",
+    "Orcs": "Орки",
+    "Demonspawn": "Порождения демонов",
+    "Undead Hordes": "Орды нежити",
+    "Dark Elves": "Тёмные эльфы",
+    "Knight Revenant": "Рыцари-призраки",
+    "Shadowkin": "Теневики",
+    "Dwarves": "Гномы",
+}
+ELEMENTS = ["Magic", "Force", "Spirit", "Void"]
+ELEMENTS_RU = {"Magic": "Магия", "Force": "Сила", "Spirit": "Дух", "Void": "Пустота"}
+ROLES = ["Attack", "Defense", "HP", "Support"]
+BASE_STATS = ("HP", "ATK", "DEF", "SPD", "ACC", "RES", "CDMG")
 
 PAGE_SIZE = 10
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+log = logging.getLogger("biblio")
+
 dp = Dispatcher()
 
+
 class AddChamp(StatesGroup):
-    name = State(); faction = State(); element = State()
-    emoji = State(); build = State(); build_desc = State(); confirm = State()
+    name = State()
+    faction = State()
+    element = State()
+    emoji = State()
+    build = State()
+    build_desc = State()
+    confirm = State()
+
 
 class EditChamp(StatesGroup):
-    list = State(); menu = State()
-    name = State(); faction = State(); element = State()
-    emoji = State(); build = State(); buildDesc = State()
+    list = State()
+    menu = State()
+    name = State()
+    faction = State()
+    element = State()
+    emoji = State()
+    build = State()
+    buildDesc = State()
     confirmDelete = State()
+
+
+# ============================================================
+#  ВАЛИДАЦИЯ И НОРМАЛИЗАЦИЯ
+# ============================================================
+def _as_text(value, limit: int) -> str:
+    if value is None:
+        return ""
+    return str(value).replace("\x00", "").strip()[:limit]
+
+
+def _as_int(value, default: int = 0, lo: int = 0, hi: int = 10 ** 9) -> int:
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, number))
+
+
+def _as_url(value) -> str:
+    text = _as_text(value, MAX_URL)
+    if not text:
+        return ""
+    lowered = text.lower()
+    if not (lowered.startswith("http://") or lowered.startswith("https://")):
+        return ""
+    return text
+
+
+def sanitize_champion(raw) -> dict | None:
+    """Приводит запись к известной схеме. Возвращает None, если данных нет."""
+    if not isinstance(raw, dict):
+        return None
+
+    name = _as_text(raw.get("name"), MAX_NAME)
+    if not name:
+        return None
+
+    element = _as_text(raw.get("el"), 32)
+    if element not in ELEMENTS:
+        element = ELEMENTS[0]
+
+    faction = _as_text(raw.get("frac"), 64)
+    if faction not in FACTIONS:
+        faction = FACTIONS[0]
+
+    role = _as_text(raw.get("role"), 32)
+    if role not in ROLES:
+        role = ROLES[0]
+
+    base_raw = raw.get("base") if isinstance(raw.get("base"), dict) else {}
+    base = {key: _as_int(base_raw.get(key), 0, 0, 10 ** 7) for key in BASE_STATS}
+
+    skills = []
+    raw_skills = raw.get("skills")
+    if isinstance(raw_skills, list):
+        for item in raw_skills:
+            if not isinstance(item, dict):
+                continue
+            skill_name = _as_text(item.get("name"), MAX_NAME)
+            if not skill_name:
+                continue
+            skills.append({
+                "name": skill_name,
+                "mult": _as_text(item.get("mult"), 64),
+                "desc": _as_text(item.get("desc"), MAX_TEXT),
+            })
+            if len(skills) >= MAX_SKILLS:
+                break
+
+    return {
+        "id": _as_int(raw.get("id"), 0, 0, 10 ** 9),
+        "name": name,
+        "el": element,
+        "frac": faction,
+        "role": role,
+        "emoji": _as_text(raw.get("emoji"), 8),
+        "portraitUrl": _as_url(raw.get("portraitUrl")),
+        "desc": _as_text(raw.get("desc"), MAX_TEXT),
+        "base": base,
+        "skills": skills,
+        "buildUrl": _as_url(raw.get("buildUrl")),
+        "buildDesc": _as_text(raw.get("buildDesc"), MAX_TEXT),
+    }
+
+
+def normalize_champions(items) -> list:
+    """Чистит список, выдаёт уникальные id, отбрасывает мусор."""
+    if not isinstance(items, list):
+        return []
+    result: list = []
+    used: set[int] = set()
+    next_id = 1
+    for raw in items[:MAX_CHAMPIONS]:
+        champion = sanitize_champion(raw)
+        if champion is None:
+            continue
+        champ_id = champion["id"]
+        if champ_id and champ_id not in used:
+            used.add(champ_id)
+        else:
+            while next_id in used:
+                next_id += 1
+            champ_id = next_id
+            champion["id"] = champ_id
+            used.add(champ_id)
+        result.append(champion)
+    return result
+
+
+def esc(value) -> str:
+    return html.escape(str(value if value is not None else ""), quote=True)
+
 
 # ============================================================
 #  GIST
 # ============================================================
+_gist_lock = asyncio.Lock()
+
+
 async def gist_read() -> list:
     async with httpx.AsyncClient(timeout=20) as client:
-        r = await client.get(GIST_API, headers=GH_HEADERS)
-        r.raise_for_status()
-        content = r.json()["files"].get(GIST_FILENAME, {}).get("content", "[]")
-        try:
-            arr = json.loads(content)
-            return arr if isinstance(arr, list) else []
-        except Exception:
-            return []
+        response = await client.get(GIST_API, headers=GH_HEADERS)
+        response.raise_for_status()
+        files = response.json().get("files") or {}
+        content = (files.get(GIST_FILENAME) or {}).get("content") or "[]"
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        log.error("Gist содержит невалидный JSON, считаю список пустым")
+        return []
+    return data if isinstance(data, list) else []
 
-async def gist_write(champs: list):
-    body = {"files": {GIST_FILENAME: {"content": json.dumps(champs, ensure_ascii=False, indent=2)}}}
+
+async def gist_write(champions: list) -> None:
+    payload = json.dumps(champions, ensure_ascii=False, indent=2)
+    size = len(payload.encode("utf-8"))
+    if size > MAX_GIST_BYTES:
+        raise ValueError(f"Слишком большой объём данных: {size} байт (лимит {MAX_GIST_BYTES})")
+    body = {"files": {GIST_FILENAME: {"content": payload}}}
     async with httpx.AsyncClient(timeout=20) as client:
-        r = await client.patch(GIST_API, headers=GH_HEADERS, json=body)
-        r.raise_for_status()
+        response = await client.patch(GIST_API, headers=GH_HEADERS, json=body)
+        response.raise_for_status()
+
+
+async def gist_mutate(mutator) -> list:
+    """read → изменить → write под блокировкой: без потерянных обновлений."""
+    async with _gist_lock:
+        champions = await gist_read()
+        result = mutator(champions)
+        if isinstance(result, list):
+            champions = result
+        champions = normalize_champions(champions)
+        await gist_write(champions)
+        return champions
+
 
 async def get_champ(champ_id: int):
-    for c in await gist_read():
-        if c.get("id") == champ_id:
-            return c
+    for champion in await gist_read():
+        if champion.get("id") == champ_id:
+            return champion
     return None
 
-async def update_champ_field(champ_id: int, field: str, value) -> bool:
-    champs = await gist_read()
+
+async def update_champ_fields(champ_id: int, **fields) -> bool:
+    """Обновляет несколько полей одной записью (один read + один write)."""
     found = False
-    for c in champs:
-        if c.get("id") == champ_id:
-            c[field] = value
-            found = True
-            break
-    if found:
-        await gist_write(champs)
+
+    def mutate(champions):
+        nonlocal found
+        for champion in champions:
+            if champion.get("id") == champ_id:
+                champion.update(fields)
+                found = True
+                break
+        return champions
+
+    await gist_mutate(mutate)
     return found
+
 
 # ============================================================
 #  ИЗОБРАЖЕНИЯ
 # ============================================================
+_IMAGE_SIGNATURES = (
+    (b"\x89PNG\r\n\x1a\n", "png", "image/png"),
+    (b"\xff\xd8\xff", "jpg", "image/jpeg"),
+    (b"GIF87a", "gif", "image/gif"),
+    (b"GIF89a", "gif", "image/gif"),
+)
+
+
+def guess_image_type(data: bytes) -> tuple[str, str]:
+    """Определяет расширение и MIME по сигнатуре (без imghdr, удалённого в 3.13)."""
+    for signature, extension, mime in _IMAGE_SIGNATURES:
+        if data.startswith(signature):
+            return extension, mime
+    if len(data) > 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp", "image/webp"
+    return "jpg", "image/jpeg"
+
+
 async def upload_image(image_bytes: bytes) -> str:
+    if not image_bytes:
+        raise ValueError("Пустое изображение")
     if len(image_bytes) > MAX_IMAGE_BYTES:
         raise ValueError("Файл больше 5 МБ")
 
-    # Определяем реальный тип изображения
-    img_type = imghdr.what(None, h=image_bytes)
-    if img_type == "png":
-        mime = "image/png"
-    elif img_type == "gif":
-        mime = "image/gif"
-    else:
-        mime = "image/jpeg"
-
-    # Загружаем на catbox.moe
+    extension, mime = guess_image_type(image_bytes)
     async with httpx.AsyncClient(timeout=30) as client:
-        files = {"fileToUpload": ("image.jpg", image_bytes, mime)}
-        data = {"reqtype": "fileupload"}
-        r = await client.post("https://catbox.moe/user/api.php", data=data, files=files)
-        r.raise_for_status()
-        return r.text.strip()  # catbox возвращает прямую ссылку
+        response = await client.post(
+            "https://catbox.moe/user/api.php",
+            data={"reqtype": "fileupload"},
+            files={"fileToUpload": (f"image.{extension}", image_bytes, mime)},
+        )
+        response.raise_for_status()
+        url = response.text.strip()
+    if not url.startswith("http"):
+        raise ValueError(f"catbox.moe отклонил загрузку: {url[:200]}")
+    return url
+
 
 async def download_telegram_photo(message: Message, bot: Bot) -> bytes:
     photo = message.photo[-1]
     file = await bot.get_file(photo.file_id)
-    buf = io.BytesIO()
-    await bot.download_file(file.file_path, buf)
-    return buf.getvalue()
+    buffer = io.BytesIO()
+    await bot.download_file(file.file_path, buffer)
+    return buffer.getvalue()
+
 
 # ============================================================
 #  КЛАВИАТУРЫ
 # ============================================================
 def kb_factions():
-    b = InlineKeyboardBuilder()
-    for f in FACTIONS: b.button(text=FACTIONS_RU[f], callback_data=f"frac:{f}")
-    b.adjust(2); return b.as_markup()
+    builder = InlineKeyboardBuilder()
+    for faction in FACTIONS:
+        builder.button(text=FACTIONS_RU[faction], callback_data=f"frac:{faction}")
+    builder.adjust(2)
+    return builder.as_markup()
+
 
 def kb_elements():
-    b = InlineKeyboardBuilder()
-    for e in ELEMENTS: b.button(text=ELEMENTS_RU[e], callback_data=f"el:{e}")
-    b.adjust(2); return b.as_markup()
+    builder = InlineKeyboardBuilder()
+    for element in ELEMENTS:
+        builder.button(text=ELEMENTS_RU[element], callback_data=f"el:{element}")
+    builder.adjust(2)
+    return builder.as_markup()
+
 
 def kb_skip(field):
-    b = InlineKeyboardBuilder()
-    b.button(text="⏭ Пропустить", callback_data=f"skip:{field}")
-    return b.as_markup()
+    builder = InlineKeyboardBuilder()
+    builder.button(text="⏭ Пропустить", callback_data=f"skip:{field}")
+    return builder.as_markup()
+
 
 def kb_confirm():
-    b = InlineKeyboardBuilder()
-    b.button(text="✅ Сохранить", callback_data="save:yes")
-    b.button(text="❌ Отмена", callback_data="save:no")
-    b.adjust(1); return b.as_markup()
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✅ Сохранить", callback_data="save:yes")
+    builder.button(text="❌ Отмена", callback_data="save:no")
+    builder.adjust(1)
+    return builder.as_markup()
+
 
 def kb_edit_skip(field):
-    b = InlineKeyboardBuilder()
-    b.button(text="🗑 Очистить", callback_data=f"edit_clear:{field}")
-    b.button(text="◀ Назад", callback_data="edit_back")
-    b.adjust(2); return b.as_markup()
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🗑 Очистить", callback_data=f"edit_clear:{field}")
+    builder.button(text="◀ Назад", callback_data="edit_back")
+    builder.adjust(2)
+    return builder.as_markup()
 
-def is_admin(src) -> bool:
-    return src.from_user.id == ADMIN_ID
+
+def is_admin(source) -> bool:
+    user = getattr(source, "from_user", None)
+    return bool(user and ADMIN_ID and user.id == ADMIN_ID)
+
 
 async def deny(target):
-    if isinstance(target, Message): await target.answer("⛔ Доступ только для администратора.")
-    else: await target.answer("⛔ Доступ только для администратора.", show_alert=True)
+    if isinstance(target, Message):
+        await target.answer("⛔ Доступ только для администратора.")
+    else:
+        await target.answer("⛔ Доступ только для администратора.", show_alert=True)
+    return None
+
+
+async def not_a_command(message: Message) -> bool:
+    """Фильтр для текстовых шагов FSM: команды не должны попадать в состояние."""
+    return not (message.text or "").startswith("/")
+
 
 # ============================================================
 #  КОМАНДЫ БОТА
 # ============================================================
 @dp.message(Command("start"))
-async def cmd_start(m: Message):
+async def cmd_start(message: Message):
     text = "👋 Привет!\n\n"
-    if is_admin(m):
+    if is_admin(message):
         text += (
             "Управление:\n"
             "/add — добавить чемпиона (можно с фото)\n"
             "/edit — редактировать (кнопки или имя текстом)\n"
             "/list — список\n"
             "/export — скачать JSON\n"
+            "/cancel — выйти из диалога\n"
             "/help — помощь\n\n"
             "📱 Mini App: см. кнопку ниже."
         )
     else:
         text += "📱 Откройте Библиотеку кнопкой ниже."
 
-    b = InlineKeyboardBuilder()
+    builder = InlineKeyboardBuilder()
     if WEBAPP_URL:
-        b.button(text="📚 Открыть Библиотеку", web_app=WebAppInfo(url=WEBAPP_URL))
-    await m.answer(text, reply_markup=b.as_markup() if WEBAPP_URL else None)
+        builder.button(text="📚 Открыть Библиотеку", web_app=WebAppInfo(url=WEBAPP_URL))
+    await message.answer(text, reply_markup=builder.as_markup() if WEBAPP_URL else None)
+
 
 @dp.message(Command("help"))
-async def cmd_help(m: Message):
-    if not is_admin(m):
-        return await m.answer("Этот бот открывает Mini App. Нажмите кнопку в /start.")
-    await m.answer(
+async def cmd_help(message: Message):
+    if not is_admin(message):
+        return await message.answer("Этот бот открывает Mini App. Нажмите кнопку в /start.")
+    await message.answer(
         "Добавление: /add\n"
         "Редактирование: /edit (кнопки) или /edit <имя>\n"
         "Список: /list\n"
-        "Бэкап: /export\n\n"
+        "Бэкап: /export\n"
+        "Выход из диалога: /cancel\n\n"
         "Сохранения из Mini App идут через API бота — Gist обновляется сразу."
     )
 
+
+@dp.message(Command("cancel"))
+async def cmd_cancel(message: Message, state: FSMContext):
+    current = await state.get_state()
+    await state.clear()
+    if not is_admin(message):
+        return await message.answer("Нечего отменять.")
+    if current is None:
+        return await message.answer("Нечего отменять.")
+    await message.answer("Отменено. Диалог закрыт.")
+
+
 # ================= ADD =================
 @dp.message(Command("add"))
-async def cmd_add(m: Message, state: FSMContext):
-    if not is_admin(m): return await deny(m)
+async def cmd_add(message: Message, state: FSMContext):
+    if not is_admin(message):
+        return await deny(message)
+    await state.clear()
     await state.set_state(AddChamp.name)
-    await m.answer("Шаг 1/6. Имя чемпиона:")
+    await message.answer("Шаг 1/6. Имя чемпиона (или /cancel для выхода):")
 
-@dp.message(AddChamp.name, F.text)
-async def s_name(m: Message, state: FSMContext):
-    name = (m.text or "").strip()
-    if not name: return await m.answer("Имя не может быть пустым:")
-    await state.update_data(name=name)
+
+@dp.message(AddChamp.name, F.text, not_a_command)
+async def s_name(message: Message, state: FSMContext):
+    name = (message.text or "").strip()
+    if not name:
+        return await message.answer("Имя не может быть пустым:")
+    await state.update_data(name=name[:MAX_NAME])
     await state.set_state(AddChamp.faction)
-    await m.answer("Шаг 2/6. Фракция:", reply_markup=kb_factions())
+    await message.answer("Шаг 2/6. Фракция:", reply_markup=kb_factions())
+
 
 @dp.callback_query(AddChamp.faction, F.data.startswith("frac:"))
-async def s_frac(cb: CallbackQuery, state: FSMContext):
-    frac = cb.data.split(":",1)[1]
-    await state.update_data(frac=frac)
+async def s_frac(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
+    faction = (callback.data or "").split(":", 1)[1]
+    if faction not in FACTIONS:
+        return await callback.answer("Неизвестная фракция", show_alert=True)
+    await state.update_data(frac=faction)
     await state.set_state(AddChamp.element)
-    await cb.message.edit_text(f"Фракция: {FACTIONS_RU[frac]}\n\nШаг 3/6. Стихия:", reply_markup=kb_elements())
-    await cb.answer()
+    await callback.message.edit_text(
+        f"Фракция: {FACTIONS_RU[faction]}\n\nШаг 3/6. Стихия:",
+        reply_markup=kb_elements(),
+    )
+    await callback.answer()
+
 
 @dp.callback_query(AddChamp.element, F.data.startswith("el:"))
-async def s_el(cb: CallbackQuery, state: FSMContext):
-    el = cb.data.split(":",1)[1]
-    await state.update_data(el=el)
+async def s_el(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
+    element = (callback.data or "").split(":", 1)[1]
+    if element not in ELEMENTS:
+        return await callback.answer("Неизвестная стихия", show_alert=True)
+    await state.update_data(el=element)
     await state.set_state(AddChamp.emoji)
-    await cb.message.edit_text(
-        f"Стихия: {ELEMENTS_RU[el]}\n\n"
+    await callback.message.edit_text(
+        f"Стихия: {ELEMENTS_RU[element]}\n\n"
         "Шаг 4/6. Отправьте эмодзи (🗡️), фото портрета или пропустите:",
-        reply_markup=kb_skip("emoji")
+        reply_markup=kb_skip("emoji"),
     )
-    await cb.answer()
+    await callback.answer()
+
 
 @dp.callback_query(AddChamp.emoji, F.data.startswith("skip:"))
-async def s_emoji_skip(cb: CallbackQuery, state: FSMContext):
+async def s_emoji_skip(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
     await state.update_data(emoji="🗡️", portraitUrl="")
     await state.set_state(AddChamp.build)
-    await cb.message.edit_text(
+    await callback.message.edit_text(
         "Шаг 5/6. Отправьте фото сборки или вставьте URL:",
-        reply_markup=kb_skip("build")
+        reply_markup=kb_skip("build"),
     )
-    await cb.answer()
+    await callback.answer()
+
 
 @dp.message(AddChamp.emoji, F.photo)
-async def s_emoji_photo(m: Message, state: FSMContext, bot: Bot):
-    await m.answer("⏳ Загружаю портрет...")
+async def s_emoji_photo(message: Message, state: FSMContext, bot: Bot):
+    if not is_admin(message):
+        return await deny(message)
+    await message.answer("⏳ Загружаю портрет...")
     try:
-        img = await download_telegram_photo(m, bot)
-        url = await upload_image(img)
+        image = await download_telegram_photo(message, bot)
+        url = await upload_image(image)
         await state.update_data(emoji="🖼️", portraitUrl=url)
         await state.set_state(AddChamp.build)
-        await m.answer(f"✅ {url}\n\nШаг 5/6. Фото сборки или URL:", reply_markup=kb_skip("build"))
-    except Exception as e:
-        await m.answer(f"❌ {e}\n\nОтправьте эмодзи текстом или пропустите:", reply_markup=kb_skip("emoji"))
+        await message.answer(f"✅ {url}\n\nШаг 5/6. Фото сборки или URL:",
+                             reply_markup=kb_skip("build"))
+    except Exception as error:  # noqa: BLE001 — показываем оператору причину
+        log.warning("Не удалось загрузить портрет: %s", error)
+        await message.answer(
+            f"❌ {error}\n\nОтправьте эмодзи текстом или пропустите:",
+            reply_markup=kb_skip("emoji"),
+        )
 
-@dp.message(AddChamp.emoji, F.text)
-async def s_emoji_text(m: Message, state: FSMContext):
-    emoji = (m.text or "🗡️").strip()[:4] or "🗡️"
+
+@dp.message(AddChamp.emoji, F.text, not_a_command)
+async def s_emoji_text(message: Message, state: FSMContext):
+    if not is_admin(message):
+        return await deny(message)
+    emoji = (message.text or "🗡️").strip()[:4] or "🗡️"
     await state.update_data(emoji=emoji, portraitUrl="")
     await state.set_state(AddChamp.build)
-    await m.answer("Шаг 5/6. Фото сборки или URL:", reply_markup=kb_skip("build"))
+    await message.answer("Шаг 5/6. Фото сборки или URL:", reply_markup=kb_skip("build"))
+
 
 @dp.callback_query(AddChamp.build, F.data.startswith("skip:"))
-async def s_build_skip(cb: CallbackQuery, state: FSMContext):
+async def s_build_skip(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
     await state.update_data(build_url="")
     await state.set_state(AddChamp.build_desc)
-    await cb.message.edit_text("Шаг 6/6. Описание сборки:", reply_markup=kb_skip("build_desc"))
-    await cb.answer()
+    await callback.message.edit_text("Шаг 6/6. Описание сборки:", reply_markup=kb_skip("build_desc"))
+    await callback.answer()
+
 
 @dp.message(AddChamp.build, F.photo)
-async def s_build_photo(m: Message, state: FSMContext, bot: Bot):
-    await m.answer("⏳ Загружаю сборку...")
+async def s_build_photo(message: Message, state: FSMContext, bot: Bot):
+    if not is_admin(message):
+        return await deny(message)
+    await message.answer("⏳ Загружаю сборку...")
     try:
-        img = await download_telegram_photo(m, bot)
-        url = await upload_image(img)
+        image = await download_telegram_photo(message, bot)
+        url = await upload_image(image)
         await state.update_data(build_url=url)
         await state.set_state(AddChamp.build_desc)
-        await m.answer(f"✅ {url}\n\nШаг 6/6. Описание сборки:", reply_markup=kb_skip("build_desc"))
-    except Exception as e:
-        await m.answer(f"❌ {e}\n\nВставьте URL или пропустите:", reply_markup=kb_skip("build_desc"))
+        await message.answer(f"✅ {url}\n\nШаг 6/6. Описание сборки:",
+                             reply_markup=kb_skip("build_desc"))
+    except Exception as error:  # noqa: BLE001
+        log.warning("Не удалось загрузить сборку: %s", error)
+        await message.answer(
+            f"❌ {error}\n\nВставьте URL или пропустите:",
+            reply_markup=kb_skip("build_desc"),
+        )
 
-@dp.message(AddChamp.build, F.text)
-async def s_build_text(m: Message, state: FSMContext):
-    url = (m.text or "").strip()
+
+@dp.message(AddChamp.build, F.text, not_a_command)
+async def s_build_text(message: Message, state: FSMContext):
+    if not is_admin(message):
+        return await deny(message)
+    url = (message.text or "").strip()
     if url and not (url.startswith("http://") or url.startswith("https://")):
-        return await m.answer("URL должен начинаться с http:// или https://:")
-    await state.update_data(build_url=url)
+        return await message.answer("URL должен начинаться с http:// или https://:")
+    await state.update_data(build_url=url[:MAX_URL])
     await state.set_state(AddChamp.build_desc)
-    await m.answer("Шаг 6/6. Описание сборки:", reply_markup=kb_skip("build_desc"))
+    await message.answer("Шаг 6/6. Описание сборки:", reply_markup=kb_skip("build_desc"))
+
 
 @dp.callback_query(AddChamp.build_desc, F.data.startswith("skip:"))
-async def s_desc_skip(cb: CallbackQuery, state: FSMContext):
+async def s_desc_skip(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
     await state.update_data(build_desc="")
-    await show_add_confirm(cb, state); await cb.answer()
+    await show_add_confirm(callback, state)
+    await callback.answer()
 
-@dp.message(AddChamp.build_desc, F.text)
-async def s_desc_text(m: Message, state: FSMContext):
-    await state.update_data(build_desc=(m.text or "").strip())
-    await show_add_confirm(m, state)
+
+@dp.message(AddChamp.build_desc, F.text, not_a_command)
+async def s_desc_text(message: Message, state: FSMContext):
+    if not is_admin(message):
+        return await deny(message)
+    await state.update_data(build_desc=(message.text or "").strip()[:MAX_TEXT])
+    await show_add_confirm(message, state)
+
 
 async def show_add_confirm(target, state: FSMContext):
-    d = await state.get_data()
+    data = await state.get_data()
     await state.set_state(AddChamp.confirm)
-    portrait = "🖼️ " + d["portraitUrl"] if d.get("portraitUrl") else "эмодзи " + d.get("emoji","🗡️")
+    portrait = data["portraitUrl"] if data.get("portraitUrl") else "эмодзи " + data.get("emoji", "🗡️")
     text = (
         "Проверьте:\n\n"
-        f"👤 {d['name']}\n"
-        f"🏰 {FACTIONS_RU[d['frac']]}\n"
-        f"🔮 {ELEMENTS_RU[d['el']]}\n"
-        f"🖼️ {portrait}\n"
-        f"🏗️ {d.get('build_url') or '—'}\n"
-        f"📝 {d.get('build_desc') or '—'}\n\nСохранить?"
+        f"👤 {esc(data.get('name'))}\n"
+        f"🏰 {esc(FACTIONS_RU.get(data.get('frac'), data.get('frac')))}\n"
+        f"🔮 {esc(ELEMENTS_RU.get(data.get('el'), data.get('el')))}\n"
+        f"🖼️ {esc(portrait)}\n"
+        f"🏗️ {esc(data.get('build_url') or '—')}\n"
+        f"📝 {esc(data.get('build_desc') or '—')}\n\nСохранить?"
     )
-    if isinstance(target, Message): await target.answer(text, reply_markup=kb_confirm())
-    else: await target.message.edit_text(text, reply_markup=kb_confirm())
+    if isinstance(target, Message):
+        await target.answer(text, reply_markup=kb_confirm(), parse_mode="HTML")
+    else:
+        await target.message.edit_text(text, reply_markup=kb_confirm(), parse_mode="HTML")
+
 
 @dp.callback_query(AddChamp.confirm, F.data.startswith("save:"))
-async def s_save(cb: CallbackQuery, state: FSMContext):
-    if cb.data == "save:no":
-        await state.clear(); await cb.message.edit_text("Отменено."); return await cb.answer()
-    d = await state.get_data()
-    await cb.message.edit_text("⏳ Сохраняю в Gist..."); await cb.answer()
-    try:
-        champs = await gist_read()
-        new_id = max([c.get("id",0) for c in champs], default=0) + 1
-        champs.append({
-            "id": new_id, "name": d["name"], "el": d["el"], "frac": d["frac"],
-            "role": "Attack", "emoji": d.get("emoji","🗡️"),
-            "portraitUrl": d.get("portraitUrl",""), "desc": "",
-            "base": {"HP":10000,"ATK":1000,"DEF":1000,"SPD":100,"ACC":0,"RES":20,"CDMG":50},
+async def s_save(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
+    if callback.data == "save:no":
+        await state.clear()
+        await callback.message.edit_text("Отменено.")
+        return await callback.answer()
+
+    data = await state.get_data()
+    await callback.message.edit_text("⏳ Сохраняю в Gist...")
+    await callback.answer()
+
+    created: dict = {}
+
+    def mutate(champions):
+        champion = sanitize_champion({
+            "name": data.get("name"),
+            "el": data.get("el"),
+            "frac": data.get("frac"),
+            "role": "Attack",
+            "emoji": data.get("emoji", "🗡️"),
+            "portraitUrl": data.get("portraitUrl", ""),
+            "desc": "",
+            "base": {"HP": 10000, "ATK": 1000, "DEF": 1000, "SPD": 100,
+                     "ACC": 0, "RES": 20, "CDMG": 50},
             "skills": [],
-            "buildUrl": d.get("build_url",""), "buildDesc": d.get("build_desc","")
+            "buildUrl": data.get("build_url", ""),
+            "buildDesc": data.get("build_desc", ""),
         })
-        await gist_write(champs)
-        await cb.message.edit_text(f"✅ «{d['name']}» добавлен (id {new_id}).")
-    except Exception as e:
-        await cb.message.edit_text(f"❌ Ошибка: {e}")
+        if champion is None:
+            raise ValueError("Некорректные данные чемпиона")
+        champion["id"] = max((c.get("id", 0) for c in champions), default=0) + 1
+        champions.append(champion)
+        created.update(champion)
+        return champions
+
+    try:
+        await gist_mutate(mutate)
+        await callback.message.edit_text(f"✅ «{data.get('name')}» добавлен (id {created.get('id')}).")
+    except Exception as error:  # noqa: BLE001
+        log.exception("Ошибка сохранения чемпиона")
+        await callback.message.edit_text(f"❌ Ошибка: {error}")
     finally:
         await state.clear()
 
+
 # ================= EDIT =================
 @dp.message(Command("edit"))
-async def cmd_edit(m: Message, state: FSMContext, command: CommandObject):
-    if not is_admin(m): return await deny(m)
+async def cmd_edit(message: Message, state: FSMContext, command: CommandObject):
+    if not is_admin(message):
+        return await deny(message)
+    await state.clear()
 
     if command.args:
         query = command.args.strip().lower()
-        champs = await gist_read()
-        matches = [c for c in champs if query in c["name"].lower()]
+        champions = await gist_read()
+        matches = [c for c in champions if query in str(c.get("name", "")).lower()]
         if len(matches) == 1:
             await state.update_data(edit_id=matches[0]["id"])
             await state.set_state(EditChamp.menu)
-            await show_edit_menu(m, matches[0]["id"])
+            await show_edit_menu(message, matches[0]["id"])
             return
-        elif len(matches) > 1:
+        if len(matches) > 1:
             await state.set_state(EditChamp.list)
-            await show_filtered_champs(m, matches, command.args.strip())
+            await show_filtered_champs(message, matches, command.args.strip())
             return
-        else:
-            await m.answer(f"По запросу «{command.args}» ничего не найдено. Показываю всех.")
+        await message.answer(f"По запросу «{command.args}» ничего не найдено. Показываю всех.")
 
     await state.set_state(EditChamp.list)
     await state.update_data(edit_id=None)
-    await show_champ_list(m, 0)
+    await show_champ_list(message, 0)
+
 
 async def show_champ_list(target, page: int = 0):
-    champs = await gist_read()
-    if not champs:
-        if isinstance(target, Message): await target.answer("Список пуст. Добавьте: /add")
-        else: await target.message.edit_text("Список пуст.")
+    champions = await gist_read()
+    if not champions:
+        if isinstance(target, Message):
+            await target.answer("Список пуст. Добавьте: /add")
+        else:
+            await target.message.edit_text("Список пуст.")
+            await target.answer()
         return
 
-    total = len(champs)
+    total = len(champions)
     total_pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
     page = max(0, min(page, total_pages - 1))
     start = page * PAGE_SIZE
-    end = min(start + PAGE_SIZE, total)
-    page_champs = champs[start:end]
+    page_champions = champions[start:start + PAGE_SIZE]
 
-    b = InlineKeyboardBuilder()
-    for c in page_champs:
-        emoji = c.get("emoji") or "❓"
-        b.button(text=f"{emoji} {c['name']}", callback_data=f"edit_champ:{c['id']}")
-    b.adjust(2)
+    builder = InlineKeyboardBuilder()
+    for champion in page_champions:
+        emoji = champion.get("emoji") or "❓"
+        builder.button(text=f"{emoji} {champion['name']}", callback_data=f"edit_champ:{champion['id']}")
+    builder.adjust(2)
 
     nav = []
-    if page > 0: nav.append(InlineKeyboardButton(text="◀", callback_data=f"edit_page:{page-1}"))
-    nav.append(InlineKeyboardButton(text=f"{page+1}/{total_pages}", callback_data="noop"))
-    if page < total_pages - 1: nav.append(InlineKeyboardButton(text="▶", callback_data=f"edit_page:{page+1}"))
-    if nav: b.row(*nav)
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="◀", callback_data=f"edit_page:{page - 1}"))
+    nav.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
+    if page < total_pages - 1:
+        nav.append(InlineKeyboardButton(text="▶", callback_data=f"edit_page:{page + 1}"))
+    if nav:
+        builder.row(*nav)
 
     text = (
         f"📋 <b>Чемпионы ({total})</b>\n"
         "Тапните кнопку или <b>введите имя</b> в чат для поиска:"
     )
     if isinstance(target, Message):
-        await target.answer(text, reply_markup=b.as_markup(), parse_mode="HTML")
+        await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     else:
-        await target.message.edit_text(text, reply_markup=b.as_markup(), parse_mode="HTML")
+        await target.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
         await target.answer()
+
 
 async def show_filtered_champs(target, matches, query):
-    b = InlineKeyboardBuilder()
-    for c in matches:
-        emoji = c.get("emoji") or "❓"
-        b.button(text=f"{emoji} {c['name']}", callback_data=f"edit_champ:{c['id']}")
-    b.adjust(2)
-    b.row(InlineKeyboardButton(text="◀ Все чемпионы", callback_data="edit_page:0"))
+    builder = InlineKeyboardBuilder()
+    for champion in matches:
+        emoji = champion.get("emoji") or "❓"
+        builder.button(text=f"{emoji} {champion['name']}", callback_data=f"edit_champ:{champion['id']}")
+    builder.adjust(2)
+    builder.row(InlineKeyboardButton(text="◀ Все чемпионы", callback_data="edit_page:0"))
 
-    text = f"🔍 Найдено <b>{len(matches)}</b> по «{query}»:"
+    text = f"🔍 Найдено <b>{len(matches)}</b> по «{esc(query)}»:"
     if isinstance(target, Message):
-        await target.answer(text, reply_markup=b.as_markup(), parse_mode="HTML")
+        await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     else:
-        await target.message.edit_text(text, reply_markup=b.as_markup(), parse_mode="HTML")
+        await target.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
         await target.answer()
 
-@dp.message(EditChamp.list, F.text)
-async def edit_list_search(m: Message, state: FSMContext):
-    query = (m.text or "").strip()
-    if not query:
-        return await m.answer("Введите имя чемпиона или выберите кнопкой.")
 
-    champs = await gist_read()
-    q = query.lower()
-    matches = [c for c in champs if q in c["name"].lower()]
+@dp.message(EditChamp.list, F.text, not_a_command)
+async def edit_list_search(message: Message, state: FSMContext):
+    if not is_admin(message):
+        return await deny(message)
+    query = (message.text or "").strip()
+    if not query:
+        return await message.answer("Введите имя чемпиона или выберите кнопкой.")
+
+    champions = await gist_read()
+    lowered = query.lower()
+    matches = [c for c in champions if lowered in str(c.get("name", "")).lower()]
 
     if not matches:
-        return await m.answer(
+        return await message.answer(
             f"Ничего не найдено по «{query}».\n"
             "Попробуйте другое имя или /edit — покажет полный список."
         )
@@ -441,376 +784,658 @@ async def edit_list_search(m: Message, state: FSMContext):
     if len(matches) == 1:
         await state.update_data(edit_id=matches[0]["id"])
         await state.set_state(EditChamp.menu)
-        await show_edit_menu(m, matches[0]["id"])
+        await show_edit_menu(message, matches[0]["id"])
         return
 
-    await show_filtered_champs(m, matches, query)
+    await show_filtered_champs(message, matches, query)
 
-@dp.message(EditChamp.menu, F.text)
-async def edit_menu_hint(m: Message, state: FSMContext):
-    await m.answer(
+
+@dp.message(EditChamp.menu, F.text, not_a_command)
+async def edit_menu_hint(message: Message, state: FSMContext):
+    if not is_admin(message):
+        return await deny(message)
+    await message.answer(
         "Выберите поле кнопкой ниже.\n"
         "Чтобы сменить чемпиона — /edit или /edit <имя>."
     )
 
+
 @dp.callback_query(F.data == "noop")
-async def cb_noop(cb: CallbackQuery): await cb.answer()
+async def cb_noop(callback: CallbackQuery):
+    await callback.answer()
+
 
 @dp.callback_query(F.data.startswith("edit_page:"))
-async def cb_edit_page(cb: CallbackQuery, state: FSMContext):
-    page = int(cb.data.split(":")[1])
+async def cb_edit_page(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
+    try:
+        page = int((callback.data or "").split(":", 1)[1])
+    except (IndexError, ValueError):
+        return await callback.answer("Некорректная страница", show_alert=True)
     await state.set_state(EditChamp.list)
-    await show_champ_list(cb, page)
+    await show_champ_list(callback, page)
+
 
 @dp.callback_query(F.data.startswith("edit_champ:"))
-async def cb_edit_champ(cb: CallbackQuery, state: FSMContext):
-    champ_id = int(cb.data.split(":")[1])
+async def cb_edit_champ(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
+    try:
+        champ_id = int((callback.data or "").split(":", 1)[1])
+    except (IndexError, ValueError):
+        return await callback.answer("Некорректный id", show_alert=True)
     await state.update_data(edit_id=champ_id)
     await state.set_state(EditChamp.menu)
-    await show_edit_menu(cb, champ_id)
+    await show_edit_menu(callback, champ_id)
+
 
 async def show_edit_menu(target, champ_id: int):
-    champ = await get_champ(champ_id)
-    if not champ:
-        if isinstance(target, Message): await target.answer("Чемпион не найден.")
-        else: await target.answer("Чемпион не найден.", show_alert=True)
+    champion = await get_champ(champ_id)
+    if not champion:
+        if isinstance(target, Message):
+            await target.answer("Чемпион не найден.")
+        else:
+            await target.answer("Чемпион не найден.", show_alert=True)
         return
 
-    portrait = "🖼️ фото" if champ.get("portraitUrl") else f"эмодзи {champ.get('emoji','?')}"
-    build = "🖼️ фото" if champ.get("buildUrl") else "—"
+    portrait = "🖼️ фото" if champion.get("portraitUrl") else f"эмодзи {champion.get('emoji', '?')}"
+    build = "🖼️ фото" if champion.get("buildUrl") else "—"
 
     text = (
-        f"✏️ <b>{champ['name']}</b>\n\n"
-        f"Имя: {champ['name']}\n"
-        f"Фракция: {FACTIONS_RU.get(champ['frac'], champ['frac'])}\n"
-        f"Стихия: {ELEMENTS_RU.get(champ['el'], champ['el'])}\n"
-        f"Портрет: {portrait}\n"
-        f"Сборка: {build}\n"
-        f"Описание сборки: {champ.get('buildDesc') or '—'}"
+        f"✏️ <b>{esc(champion.get('name'))}</b>\n\n"
+        f"Имя: {esc(champion.get('name'))}\n"
+        f"Фракция: {esc(FACTIONS_RU.get(champion.get('frac'), champion.get('frac')))}\n"
+        f"Стихия: {esc(ELEMENTS_RU.get(champion.get('el'), champion.get('el')))}\n"
+        f"Портрет: {esc(portrait)}\n"
+        f"Сборка: {esc(build)}\n"
+        f"Описание сборки: {esc(champion.get('buildDesc') or '—')}"
     )
 
-    b = InlineKeyboardBuilder()
-    b.button(text="✏️ Имя", callback_data="edit_field:name")
-    b.button(text="🏰 Фракция", callback_data="edit_field:faction")
-    b.button(text="🔮 Стихия", callback_data="edit_field:element")
-    b.button(text="🖼️ Портрет", callback_data="edit_field:emoji")
-    b.button(text="🏗️ Сборка", callback_data="edit_field:build")
-    b.button(text="📝 Описание сборки", callback_data="edit_field:buildDesc")
-    b.button(text="🗑 Удалить", callback_data="edit_field:delete")
-    b.button(text="◀ К списку", callback_data="edit_back")
-    b.adjust(2, 2, 2, 1, 1)
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✏️ Имя", callback_data="edit_field:name")
+    builder.button(text="🏰 Фракция", callback_data="edit_field:faction")
+    builder.button(text="🔮 Стихия", callback_data="edit_field:element")
+    builder.button(text="🖼️ Портрет", callback_data="edit_field:emoji")
+    builder.button(text="🏗️ Сборка", callback_data="edit_field:build")
+    builder.button(text="📝 Описание сборки", callback_data="edit_field:buildDesc")
+    builder.button(text="🗑 Удалить", callback_data="edit_field:delete")
+    builder.button(text="◀ К списку", callback_data="edit_back")
+    builder.adjust(2, 2, 2, 1, 1)
 
     if isinstance(target, Message):
-        await target.answer(text, reply_markup=b.as_markup(), parse_mode="HTML")
+        await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     else:
-        await target.message.edit_text(text, reply_markup=b.as_markup(), parse_mode="HTML")
+        await target.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
         await target.answer()
 
+
 @dp.callback_query(F.data.startswith("edit_field:"))
-async def cb_edit_field(cb: CallbackQuery, state: FSMContext):
-    field = cb.data.split(":",1)[1]
+async def cb_edit_field(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
+    field = (callback.data or "").split(":", 1)[1]
     data = await state.get_data()
     champ_id = data.get("edit_id")
     if not champ_id:
-        return await cb.answer("Ошибка: чемпион не выбран", show_alert=True)
+        return await callback.answer("Ошибка: чемпион не выбран", show_alert=True)
 
     if field == "name":
         await state.set_state(EditChamp.name)
-        await cb.message.edit_text("Введите новое имя:", reply_markup=kb_edit_skip("name"))
+        await callback.message.edit_text("Введите новое имя:", reply_markup=kb_edit_skip("name"))
     elif field == "faction":
         await state.set_state(EditChamp.faction)
-        await cb.message.edit_text("Выберите фракцию:", reply_markup=kb_factions())
+        await callback.message.edit_text("Выберите фракцию:", reply_markup=kb_factions())
     elif field == "element":
         await state.set_state(EditChamp.element)
-        await cb.message.edit_text("Выберите стихию:", reply_markup=kb_elements())
+        await callback.message.edit_text("Выберите стихию:", reply_markup=kb_elements())
     elif field == "emoji":
         await state.set_state(EditChamp.emoji)
-        await cb.message.edit_text(
+        await callback.message.edit_text(
             "Отправьте эмодзи, фото портрета или очистите:",
-            reply_markup=kb_edit_skip("emoji")
+            reply_markup=kb_edit_skip("emoji"),
         )
     elif field == "build":
         await state.set_state(EditChamp.build)
-        await cb.message.edit_text(
+        await callback.message.edit_text(
             "Отправьте фото сборки, URL или очистите:",
-            reply_markup=kb_edit_skip("build")
+            reply_markup=kb_edit_skip("build"),
         )
     elif field == "buildDesc":
         await state.set_state(EditChamp.buildDesc)
-        await cb.message.edit_text("Введите описание сборки:", reply_markup=kb_edit_skip("buildDesc"))
+        await callback.message.edit_text("Введите описание сборки:", reply_markup=kb_edit_skip("buildDesc"))
     elif field == "delete":
         await state.set_state(EditChamp.confirmDelete)
-        b = InlineKeyboardBuilder()
-        b.button(text="🗑 Да, удалить", callback_data="delete_confirm:yes")
-        b.button(text="◀ Отмена", callback_data="edit_back")
-        b.adjust(1)
-        await cb.message.edit_text(
+        builder = InlineKeyboardBuilder()
+        builder.button(text="🗑 Да, удалить", callback_data="delete_confirm:yes")
+        builder.button(text="◀ Отмена", callback_data="edit_back")
+        builder.adjust(1)
+        await callback.message.edit_text(
             "Удалить этого чемпиона? Это необратимо.",
-            reply_markup=b.as_markup()
+            reply_markup=builder.as_markup(),
         )
-    await cb.answer()
+    await callback.answer()
 
-@dp.message(EditChamp.name, F.text)
-async def edit_name(m: Message, state: FSMContext):
-    name = (m.text or "").strip()
-    if not name: return await m.answer("Имя не может быть пустым:")
+
+@dp.message(EditChamp.name, F.text, not_a_command)
+async def edit_name(message: Message, state: FSMContext):
+    if not is_admin(message):
+        return await deny(message)
+    name = (message.text or "").strip()
+    if not name:
+        return await message.answer("Имя не может быть пустым:")
     data = await state.get_data()
-    await update_champ_field(data["edit_id"], "name", name)
+    await update_champ_fields(data["edit_id"], name=name[:MAX_NAME])
     await state.set_state(EditChamp.menu)
-    await show_edit_menu(m, data["edit_id"])
+    await show_edit_menu(message, data["edit_id"])
+
 
 @dp.callback_query(EditChamp.faction, F.data.startswith("frac:"))
-async def edit_faction(cb: CallbackQuery, state: FSMContext):
-    frac = cb.data.split(":",1)[1]
+async def edit_faction(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
+    faction = (callback.data or "").split(":", 1)[1]
+    if faction not in FACTIONS:
+        return await callback.answer("Неизвестная фракция", show_alert=True)
     data = await state.get_data()
-    await update_champ_field(data["edit_id"], "frac", frac)
+    await update_champ_fields(data["edit_id"], frac=faction)
     await state.set_state(EditChamp.menu)
-    await show_edit_menu(cb, data["edit_id"])
+    await show_edit_menu(callback, data["edit_id"])
+
 
 @dp.callback_query(EditChamp.element, F.data.startswith("el:"))
-async def edit_element(cb: CallbackQuery, state: FSMContext):
-    el = cb.data.split(":",1)[1]
+async def edit_element(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
+    element = (callback.data or "").split(":", 1)[1]
+    if element not in ELEMENTS:
+        return await callback.answer("Неизвестная стихия", show_alert=True)
     data = await state.get_data()
-    await update_champ_field(data["edit_id"], "el", el)
+    await update_champ_fields(data["edit_id"], el=element)
     await state.set_state(EditChamp.menu)
-    await show_edit_menu(cb, data["edit_id"])
+    await show_edit_menu(callback, data["edit_id"])
+
 
 @dp.message(EditChamp.emoji, F.photo)
-async def edit_emoji_photo(m: Message, state: FSMContext, bot: Bot):
-    await m.answer("⏳ Загружаю...")
+async def edit_emoji_photo(message: Message, state: FSMContext, bot: Bot):
+    if not is_admin(message):
+        return await deny(message)
+    await message.answer("⏳ Загружаю...")
     try:
-        img = await download_telegram_photo(m, bot)
-        url = await upload_image(img)
+        image = await download_telegram_photo(message, bot)
+        url = await upload_image(image)
         data = await state.get_data()
-        await update_champ_field(data["edit_id"], "portraitUrl", url)
-        await update_champ_field(data["edit_id"], "emoji", "🖼️")
+        await update_champ_fields(data["edit_id"], portraitUrl=url, emoji="🖼️")
         await state.set_state(EditChamp.menu)
-        await show_edit_menu(m, data["edit_id"])
-    except Exception as e:
-        await m.answer(f"❌ {e}", reply_markup=kb_edit_skip("emoji"))
+        await show_edit_menu(message, data["edit_id"])
+    except Exception as error:  # noqa: BLE001
+        log.warning("Ошибка загрузки портрета: %s", error)
+        await message.answer(f"❌ {error}", reply_markup=kb_edit_skip("emoji"))
 
-@dp.message(EditChamp.emoji, F.text)
-async def edit_emoji_text(m: Message, state: FSMContext):
-    emoji = (m.text or "🗡️").strip()[:4] or "🗡️"
+
+@dp.message(EditChamp.emoji, F.text, not_a_command)
+async def edit_emoji_text(message: Message, state: FSMContext):
+    if not is_admin(message):
+        return await deny(message)
+    emoji = (message.text or "🗡️").strip()[:4] or "🗡️"
     data = await state.get_data()
-    await update_champ_field(data["edit_id"], "emoji", emoji)
-    await update_champ_field(data["edit_id"], "portraitUrl", "")
+    await update_champ_fields(data["edit_id"], emoji=emoji, portraitUrl="")
     await state.set_state(EditChamp.menu)
-    await show_edit_menu(m, data["edit_id"])
+    await show_edit_menu(message, data["edit_id"])
+
 
 @dp.message(EditChamp.build, F.photo)
-async def edit_build_photo(m: Message, state: FSMContext, bot: Bot):
-    await m.answer("⏳ Загружаю...")
+async def edit_build_photo(message: Message, state: FSMContext, bot: Bot):
+    if not is_admin(message):
+        return await deny(message)
+    await message.answer("⏳ Загружаю...")
     try:
-        img = await download_telegram_photo(m, bot)
-        url = await upload_image(img)
+        image = await download_telegram_photo(message, bot)
+        url = await upload_image(image)
         data = await state.get_data()
-        await update_champ_field(data["edit_id"], "buildUrl", url)
+        await update_champ_fields(data["edit_id"], buildUrl=url)
         await state.set_state(EditChamp.menu)
-        await show_edit_menu(m, data["edit_id"])
-    except Exception as e:
-        await m.answer(f"❌ {e}", reply_markup=kb_edit_skip("build"))
+        await show_edit_menu(message, data["edit_id"])
+    except Exception as error:  # noqa: BLE001
+        log.warning("Ошибка загрузки сборки: %s", error)
+        await message.answer(f"❌ {error}", reply_markup=kb_edit_skip("build"))
 
-@dp.message(EditChamp.build, F.text)
-async def edit_build_text(m: Message, state: FSMContext):
-    url = (m.text or "").strip()
+
+@dp.message(EditChamp.build, F.text, not_a_command)
+async def edit_build_text(message: Message, state: FSMContext):
+    if not is_admin(message):
+        return await deny(message)
+    url = (message.text or "").strip()
     if url and not (url.startswith("http://") or url.startswith("https://")):
-        return await m.answer("URL должен начинаться с http:// или https://:")
+        return await message.answer("URL должен начинаться с http:// или https://:")
     data = await state.get_data()
-    await update_champ_field(data["edit_id"], "buildUrl", url)
+    await update_champ_fields(data["edit_id"], buildUrl=url[:MAX_URL])
     await state.set_state(EditChamp.menu)
-    await show_edit_menu(m, data["edit_id"])
+    await show_edit_menu(message, data["edit_id"])
 
-@dp.message(EditChamp.buildDesc, F.text)
-async def edit_buildDesc(m: Message, state: FSMContext):
-    text = (m.text or "").strip()
+
+@dp.message(EditChamp.buildDesc, F.text, not_a_command)
+async def edit_build_desc(message: Message, state: FSMContext):
+    if not is_admin(message):
+        return await deny(message)
     data = await state.get_data()
-    await update_champ_field(data["edit_id"], "buildDesc", text)
+    await update_champ_fields(data["edit_id"], buildDesc=(message.text or "").strip()[:MAX_TEXT])
     await state.set_state(EditChamp.menu)
-    await show_edit_menu(m, data["edit_id"])
+    await show_edit_menu(message, data["edit_id"])
+
 
 @dp.callback_query(F.data.startswith("edit_clear:"))
-async def cb_edit_clear(cb: CallbackQuery, state: FSMContext):
-    field = cb.data.split(":",1)[1]
+async def cb_edit_clear(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
+    field = (callback.data or "").split(":", 1)[1]
     data = await state.get_data()
     champ_id = data.get("edit_id")
     if not champ_id:
-        return await cb.answer("Ошибка", show_alert=True)
+        return await callback.answer("Ошибка", show_alert=True)
 
     if field == "emoji":
-        await update_champ_field(champ_id, "portraitUrl", "")
-        await update_champ_field(champ_id, "emoji", "🗡️")
+        await update_champ_fields(champ_id, portraitUrl="", emoji="🗡️")
     elif field == "build":
-        await update_champ_field(champ_id, "buildUrl", "")
+        await update_champ_fields(champ_id, buildUrl="")
     elif field == "buildDesc":
-        await update_champ_field(champ_id, "buildDesc", "")
+        await update_champ_fields(champ_id, buildDesc="")
 
     await state.set_state(EditChamp.menu)
-    await show_edit_menu(cb, champ_id)
+    await show_edit_menu(callback, champ_id)
+
 
 @dp.callback_query(F.data == "edit_back")
-async def cb_edit_back(cb: CallbackQuery, state: FSMContext):
+async def cb_edit_back(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
     data = await state.get_data()
     if data.get("edit_id"):
         await state.set_state(EditChamp.menu)
-        await show_edit_menu(cb, data["edit_id"])
+        await show_edit_menu(callback, data["edit_id"])
     else:
         await state.set_state(EditChamp.list)
-        await show_champ_list(cb, 0)
+        await show_champ_list(callback, 0)
+
 
 @dp.callback_query(EditChamp.confirmDelete, F.data == "delete_confirm:yes")
-async def cb_delete_yes(cb: CallbackQuery, state: FSMContext):
+async def cb_delete_yes(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback):
+        return await deny(callback)
     data = await state.get_data()
     champ_id = data.get("edit_id")
-    champs = await gist_read()
-    before = len(champs)
-    champs = [c for c in champs if c.get("id") != champ_id]
-    if len(champs) < before:
-        await gist_write(champs)
-        await cb.message.edit_text("✅ Чемпион удалён.")
-    else:
-        await cb.message.edit_text("❌ Чемпион не найден.")
+    if not champ_id:
+        await callback.answer("Ошибка: чемпион не выбран", show_alert=True)
+        return
+    removed = {"ok": False}
+
+    def mutate(items):
+        kept = [c for c in items if c.get("id") != champ_id]
+        removed["ok"] = len(kept) != len(items)
+        return kept
+
+    await gist_mutate(mutate)
+    await callback.message.edit_text("✅ Чемпион удалён." if removed["ok"] else "❌ Чемпион не найден.")
     await state.update_data(edit_id=None)
     await state.set_state(EditChamp.list)
-    await cb.answer()
+    await callback.answer()
+
 
 # ================= LIST / EXPORT =================
 @dp.message(Command("list"))
-async def cmd_list(m: Message):
-    if not is_admin(m): return await deny(m)
+async def cmd_list(message: Message):
+    if not is_admin(message):
+        return await deny(message)
     try:
-        champs = await gist_read()
-        if not champs: return await m.answer("Список пуст.")
-        lines = [f"`{c['id']}` — {c['name']}" for c in champs[-30:]]
-        await m.answer("Последние:\n\n" + "\n".join(lines) + f"\n\nВсего: {len(champs)}", parse_mode="Markdown")
-    except Exception as e:
-        await m.answer(f"❌ {e}")
+        champions = await gist_read()
+        if not champions:
+            return await message.answer("Список пуст.")
+        lines = [f"{esc(c.get('id'))} — {esc(c.get('name'))}" for c in champions[-30:]]
+        await message.answer(
+            "Последние:\n\n" + "\n".join(lines) + f"\n\nВсего: {len(champions)}",
+            parse_mode="HTML",
+        )
+    except Exception as error:  # noqa: BLE001
+        log.exception("Ошибка /list")
+        await message.answer(f"❌ {error}")
+
 
 @dp.message(Command("export"))
-async def cmd_export(m: Message):
-    if not is_admin(m): return await deny(m)
+async def cmd_export(message: Message):
+    if not is_admin(message):
+        return await deny(message)
     try:
-        champs = await gist_read()
-        content = json.dumps(champs, ensure_ascii=False, indent=2).encode("utf-8")
-        await m.answer_document(BufferedInputFile(content, filename="champions.json"),
-                                caption=f"Экспорт: {len(champs)} чемпионов")
-    except Exception as e:
-        await m.answer(f"❌ {e}")
+        champions = await gist_read()
+        content = json.dumps(champions, ensure_ascii=False, indent=2).encode("utf-8")
+        await message.answer_document(
+            BufferedInputFile(content, filename="champions.json"),
+            caption=f"Экспорт: {len(champions)} чемпионов",
+        )
+    except Exception as error:  # noqa: BLE001
+        log.exception("Ошибка /export")
+        await message.answer(f"❌ {error}")
+
 
 # ============================================================
 #  API ДЛЯ MINI APP
 # ============================================================
-CORS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Content-Type, X-Init-Data, X-Admin-Pin",
-    "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
-    "Access-Control-Max-Age": "3600",
-}
+def _build_allowed_origins() -> list:
+    raw = os.getenv("ALLOWED_ORIGINS", "")
+    origins = [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+    if WEBAPP_URL:
+        parsed = urlparse(WEBAPP_URL)
+        if parsed.scheme and parsed.netloc:
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            if origin not in origins:
+                origins.append(origin)
+    return origins
 
-def json_ok(data=None):
-    return web.json_response({"ok": True, **(data or {})}, headers=CORS)
 
-def json_err(msg, status=400):
-    return web.json_response({"ok": False, "error": msg}, status=status, headers=CORS)
+ALLOWED_ORIGINS = _build_allowed_origins()
 
-def verify_init_data(init_data: str, bot_token: str):
+
+def _origin_allowed(origin: str) -> bool:
+    if not origin:
+        return True  # не браузерный клиент (curl, бот)
+    if "*" in ALLOWED_ORIGINS:
+        return True
+    return origin.rstrip("/") in ALLOWED_ORIGINS
+
+
+def cors_headers(request: web.Request) -> dict:
+    headers = {
+        "Vary": "Origin",
+        "Access-Control-Allow-Headers": "Content-Type, X-Init-Data, X-Admin-Token",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Max-Age": "600",
+    }
+    origin = request.headers.get("Origin", "")
+    if origin and _origin_allowed(origin):
+        headers["Access-Control-Allow-Origin"] = origin
+    return headers
+
+
+def json_ok(request: web.Request, data: dict | None = None, status: int = 200):
+    return web.json_response({"ok": True, **(data or {})}, status=status, headers=cors_headers(request))
+
+
+def json_err(request: web.Request, message: str, status: int = 400):
+    return web.json_response({"ok": False, "error": message}, status=status, headers=cors_headers(request))
+
+
+def preflight(request: web.Request):
+    return web.Response(status=204, headers=cors_headers(request))
+
+
+# ---------- авторизация ----------
+def _token_secret() -> bytes:
+    seed = (ADMIN_PIN or BOT_TOKEN or "insecure-seed").encode()
+    return hashlib.sha256(b"biblio-admin-token:" + seed).digest()
+
+
+def issue_token(user_id: int) -> str:
+    expires = int(time.time()) + TOKEN_TTL
+    payload = f"{int(user_id)}.{expires}"
+    signature = hmac.new(_token_secret(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def check_token(token: str) -> bool:
+    if not token:
+        return False
+    parts = token.split(".")
+    if len(parts) != 3:
+        return False
+    payload = f"{parts[0]}.{parts[1]}"
+    expected = hmac.new(_token_secret(), payload.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, parts[2]):
+        return False
+    try:
+        return int(parts[1]) > int(time.time())
+    except ValueError:
+        return False
+
+
+def verify_init_data(init_data: str, bot_token: str, max_age: int = 86400) -> tuple[bool, int]:
     try:
         parsed = dict(parse_qsl(init_data, keep_blank_values=True))
         received_hash = parsed.pop("hash", "")
-        if not received_hash:
+        if not received_hash or not bot_token:
             return False, 0
-        data_check = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
+        data_check = "\n".join(f"{key}={value}" for key, value in sorted(parsed.items()))
         secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
-        calc = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(calc, received_hash):
+        calculated = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calculated, received_hash):
             return False, 0
+
+        auth_date = int(parsed.get("auth_date", "0") or 0)
+        if auth_date and (time.time() - auth_date) > max_age:
+            log.warning("Отклонены устаревшие initData (auth_date=%s)", auth_date)
+            return False, 0
+
         user = json.loads(parsed.get("user", "{}"))
-        return True, user.get("id", 0)
-    except Exception:
+        if not isinstance(user, dict):
+            return False, 0
+        return True, int(user.get("id", 0) or 0)
+    except Exception:  # noqa: BLE001 — любая ошибка разбора = отказ
         return False, 0
 
-async def handle_api_save(request: web.Request):
-    if request.method == "OPTIONS":
-        return web.Response(headers=CORS)
-    if request.method != "POST":
-        return json_err("method not allowed", 405)
 
+_attempts: dict[str, list] = defaultdict(list)
+ATTEMPT_LIMIT = 20
+ATTEMPT_WINDOW = 60
+
+
+def rate_limited(request: web.Request) -> bool:
+    ip = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    if not ip:
+        ip = request.remote or "unknown"
+    now = time.monotonic()
+    attempts = [ts for ts in _attempts[ip] if now - ts < ATTEMPT_WINDOW]
+    _attempts[ip] = attempts
+    if len(attempts) >= ATTEMPT_LIMIT:
+        return True
+    attempts.append(now)
+    return False
+
+
+async def authorize(request: web.Request, allow_pin: bool) -> tuple[bool, int]:
     init_data = request.headers.get("X-Init-Data", "")
-    pin = request.headers.get("X-Admin-Pin", "")
-    authorized = False
-
     if init_data:
-        ok, uid = verify_init_data(init_data, BOT_TOKEN)
-        if ok and uid == ADMIN_ID:
-            authorized = True
+        ok, user_id = verify_init_data(init_data, BOT_TOKEN)
+        if ok and user_id == ADMIN_ID:
+            return True, user_id
 
-    if not authorized and pin and ADMIN_PIN and hmac.compare_digest(pin, ADMIN_PIN):
-        authorized = True
+    token = request.headers.get("X-Admin-Token", "")
+    if token and check_token(token):
+        return True, ADMIN_ID
 
-    if not authorized:
-        return json_err("unauthorized", 403)
+    if allow_pin:
+        pin = request.headers.get("X-Admin-Pin", "")
+        if pin and ADMIN_PIN and hmac.compare_digest(pin, ADMIN_PIN):
+            return True, ADMIN_ID
+
+    return False, 0
+
+
+async def handle_api_auth(request: web.Request):
+    if not _origin_allowed(request.headers.get("Origin", "")):
+        return json_err(request, "origin not allowed", 403)
+    if request.method == "OPTIONS":
+        return preflight(request)
+    if request.method != "POST":
+        return json_err(request, "method not allowed", 405)
+    if rate_limited(request):
+        return json_err(request, "too many attempts", 429)
+
+    allowed, user_id = await authorize(request, allow_pin=True)
+    if not allowed:
+        return json_err(request, "unauthorized", 403)
+
+    token = issue_token(user_id)
+    return json_ok(request, {"token": token, "expires": int(time.time()) + TOKEN_TTL})
+
+
+async def handle_api_champions(request: web.Request):
+    if not _origin_allowed(request.headers.get("Origin", "")):
+        return json_err(request, "origin not allowed", 403)
+    if request.method == "OPTIONS":
+        return preflight(request)
+    if request.method != "GET":
+        return json_err(request, "method not allowed", 405)
+    try:
+        champions = await gist_read()
+    except Exception:  # noqa: BLE001
+        log.exception("Не удалось прочитать Gist")
+        return json_err(request, "storage unavailable", 502)
+    response = json_ok(request, {"champions": champions})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def handle_api_save(request: web.Request):
+    if not _origin_allowed(request.headers.get("Origin", "")):
+        return json_err(request, "origin not allowed", 403)
+    if request.method == "OPTIONS":
+        return preflight(request)
+    if request.method != "POST":
+        return json_err(request, "method not allowed", 405)
+    if rate_limited(request):
+        return json_err(request, "too many requests", 429)
+
+    allowed, _ = await authorize(request, allow_pin=False)
+    if not allowed:
+        return json_err(request, "unauthorized", 403)
 
     try:
         payload = await request.json()
-    except Exception:
-        return json_err("invalid json", 400)
+    except Exception:  # noqa: BLE001
+        return json_err(request, "invalid json", 400)
+    if not isinstance(payload, dict):
+        return json_err(request, "invalid payload", 400)
 
     action = payload.get("action")
+    created_id = None
 
     try:
-        champs = await gist_read()
-
         if action == "upsert":
-            champ = payload.get("champion", {})
-            if not champ.get("name"):
-                return json_err("name required")
-            cid = champ.get("id")
-            idx = next((i for i, c in enumerate(champs) if c.get("id") == cid), -1)
-            if idx >= 0:
-                champs[idx] = champ
-            else:
-                champ["id"] = max([c.get("id", 0) for c in champs], default=0) + 1
-                champs.append(champ)
-        elif action == "delete":
-            cid = payload.get("id")
-            champs = [c for c in champs if c.get("id") != cid]
-        elif action == "replace":
-            arr = payload.get("champions", [])
-            if not isinstance(arr, list):
-                return json_err("array required")
-            champs = arr
-        else:
-            return json_err("unknown action")
+            champion = sanitize_champion(payload.get("champion"))
+            if champion is None:
+                return json_err(request, "name required")
 
-        await gist_write(champs)
-        return json_ok({"champions": champs})
-    except Exception as e:
-        return json_err(str(e), 500)
+            def mutate(items):
+                nonlocal created_id
+                existing = next(
+                    (i for i, item in enumerate(items) if item.get("id") == champion.get("id") and champion.get("id")),
+                    -1,
+                )
+                if existing >= 0:
+                    champion["id"] = items[existing]["id"]
+                    items[existing] = champion
+                else:
+                    champion["id"] = max((c.get("id", 0) for c in items), default=0) + 1
+                    items.append(champion)
+                created_id = champion["id"]
+                return items
+
+            champions = await gist_mutate(mutate)
+
+        elif action == "delete":
+            try:
+                champ_id = int(payload.get("id"))
+            except (TypeError, ValueError):
+                return json_err(request, "id required")
+            champions = await gist_mutate(lambda items: [c for c in items if c.get("id") != champ_id])
+
+        elif action == "replace":
+            incoming = payload.get("champions")
+            if not isinstance(incoming, list):
+                return json_err(request, "array required")
+            if len(incoming) > MAX_CHAMPIONS:
+                return json_err(request, f"too many champions (max {MAX_CHAMPIONS})", 413)
+            clean = normalize_champions(incoming)
+            if len(clean) != len(incoming):
+                log.info("replace: отброшено %s некорректных записей", len(incoming) - len(clean))
+            champions = await gist_mutate(lambda items: clean)
+
+        else:
+            return json_err(request, "unknown action")
+
+        return json_ok(request, {"champions": champions, "id": created_id})
+    except ValueError as error:
+        return json_err(request, str(error), 413)
+    except Exception:  # noqa: BLE001
+        log.exception("Ошибка сохранения через API")
+        return json_err(request, "storage error", 500)
+
+
+_health_cache = {"checked_at": 0.0, "ok": False}
+
 
 async def handle_api_health(request: web.Request):
+    if not _origin_allowed(request.headers.get("Origin", "")):
+        return json_err(request, "origin not allowed", 403)
     if request.method == "OPTIONS":
-        return web.Response(headers=CORS)
-    return json_ok({"service": "biblio-bot-api"})
+        return preflight(request)
+
+    now = time.monotonic()
+    if now - _health_cache["checked_at"] > 60:
+        try:
+            await gist_read()
+            _health_cache["ok"] = True
+        except Exception:  # noqa: BLE001
+            _health_cache["ok"] = False
+        _health_cache["checked_at"] = now
+
+    return json_ok(request, {
+        "service": "biblio-bot-api",
+        "storage": "ok" if _health_cache["ok"] else "unavailable",
+        "bot": "admin" if ADMIN_ID else "misconfigured",
+    })
+
 
 async def start_api_server():
-    app = web.Application()
+    app = web.Application(client_max_size=1024 * 1024)
+    app.router.add_route("*", "/api/auth", handle_api_auth)
+    app.router.add_route("*", "/api/champions", handle_api_champions)
     app.router.add_route("*", "/api/save", handle_api_save)
     app.router.add_route("*", "/api/health", handle_api_health)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
-    print(f"✅ API server on port {PORT}")
+    log.info("API server on port %s", PORT)
+    if not ALLOWED_ORIGINS:
+        log.warning(
+            "ALLOWED_ORIGINS не задан и WEBAPP_URL пуст: CORS разрешён для любого источника. "
+            "Задайте ALLOWED_ORIGINS (например, https://your-name.github.io)."
+        )
+
 
 # ============================================================
 #  СТАРТ
 # ============================================================
 async def main():
-    if not all([BOT_TOKEN, GITHUB_TOKEN, GIST_ID, ADMIN_ID]):
-        raise SystemExit("Заполните BOT_TOKEN, GITHUB_TOKEN, GIST_ID, ADMIN_ID")
+    missing = [
+        name for name, value in (
+            ("BOT_TOKEN", BOT_TOKEN),
+            ("GITHUB_TOKEN", GITHUB_TOKEN),
+            ("GIST_ID", GIST_ID),
+            ("ADMIN_ID", ADMIN_ID),
+        ) if not value
+    ]
+    if missing:
+        raise SystemExit("Заполните переменные окружения: " + ", ".join(missing))
+    if not ADMIN_PIN:
+        log.warning("ADMIN_PIN не задан: вход в админку возможен только из Telegram.")
+
     bot = Bot(token=BOT_TOKEN)
     await start_api_server()
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+    finally:
+        await bot.session.close()
+
 
 if __name__ == "__main__":
     asyncio.run(main())

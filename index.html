@@ -244,41 +244,74 @@
    🔐 АДМИН-КОНФИГ
    ============================================================ */
 const ADMIN_IDS = [443688649];             // ВАШ TELEGRAM ID (число), например [123456789]
-const ADMIN_PIN = "7/5*9-3//14e4e";   // ДОЛЖЕН совпадать с ADMIN_PIN на сервере бота
-const ADMIN_SESSION_KEY = "biblio_admin_session";
+const ADMIN_TOKEN_KEY = "biblio_admin_token";
+const ADMIN_EXP_KEY = "biblio_admin_exp";
+const LOCAL_ADMIN_KEY = "biblio_local_admin";
 
 /* ============================================================
    🌐 API
-   Если BOT_API_URL пуст — сохранения идут только в localStorage.
-   Заполните после деплоя бота на Railway.
+   Если BOT_API_URL пуст — данные и сохранения идут только в localStorage.
+   Код администратора больше не хранится в этой странице: он запрашивается
+   один раз, а сервер выдаёт короткоживущий токен.
    ============================================================ */
 const BOT_API_URL = "https://biblio-hub-bot-production.up.railway.app";           // например "https://biblio-bot.up.railway.app"
-const GIST_RAW_URL = "https://gist.githubusercontent.com/0nikitos/7c9c7bb2ae974cd36ac45c7704fb13ea/raw/champions.json";
 const BOT_USERNAME = "BibliHubBot";  // без @
 
 function apiConfigured(){
   return BOT_API_URL && BOT_API_URL.startsWith("http");
 }
 
+function getAdminToken(){
+  try {
+    const token = sessionStorage.getItem(ADMIN_TOKEN_KEY) || "";
+    const expires = Number(sessionStorage.getItem(ADMIN_EXP_KEY) || 0);
+    if(!token) return "";
+    if(expires && Date.now() >= expires * 1000){ clearAdminToken(); return ""; }
+    return token;
+  } catch(e){ return ""; }
+}
+function setAdminToken(token, expires){
+  try {
+    sessionStorage.setItem(ADMIN_TOKEN_KEY, token || "");
+    sessionStorage.setItem(ADMIN_EXP_KEY, String(expires || 0));
+  } catch(e){}
+}
+function clearAdminToken(){
+  try {
+    sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+    sessionStorage.removeItem(ADMIN_EXP_KEY);
+  } catch(e){}
+}
+function authHeaders(extra){
+  const headers = {"Content-Type":"application/json", ...(extra || {})};
+  const initData = window.Telegram?.WebApp?.initData || "";
+  if(initData) headers["X-Init-Data"] = initData;
+  else {
+    const token = getAdminToken();
+    if(token) headers["X-Admin-Token"] = token;
+  }
+  return headers;
+}
+
 async function saveToGist(action, payload){
   if(!apiConfigured()) return {ok:false, error:"API не настроен"};
-  const initData = window.Telegram?.WebApp?.initData || "";
-  const headers = {"Content-Type":"application/json", "X-Admin-Pin": ADMIN_PIN};
-  if(initData) headers["X-Init-Data"] = initData;
-
   try {
     const res = await fetch(BOT_API_URL + "/api/save", {
-      method:"POST", headers,
+      method:"POST",
+      headers: authHeaders(),
       body: JSON.stringify({action, ...payload})
     });
     const data = await res.json();
-    if(!data.ok) throw new Error(data.error || "unknown error");
-    if(data.champions){
+    if(!data.ok){
+      if(res.status === 403) clearAdminToken();
+      throw new Error(data.error || "unknown error");
+    }
+    if(Array.isArray(data.champions)){
       CHAMPIONS = data.champions;
       dataSource = "gist";
       saveLocal();
     }
-    return {ok:true};
+    return {ok:true, id: data.id};
   } catch(e){
     return {ok:false, error: String(e.message || e)};
   }
@@ -293,18 +326,39 @@ function getTelegramUserId(){
 function isAdmin(){
   const tg = getTelegramUserId();
   if(tg && ADMIN_IDS.includes(tg)) return true;
-  try { return sessionStorage.getItem(ADMIN_SESSION_KEY) === "1"; } catch(e){ return false; }
+  if(getAdminToken()) return true;
+  try { return sessionStorage.getItem(LOCAL_ADMIN_KEY) === "1"; } catch(e){ return false; }
 }
-function requestAdminAccess(){
+async function requestAdminAccess(){
   if(isAdmin()){ openAdmin(); return; }
   const pin = prompt("Введите код администратора:");
-  if(pin === ADMIN_PIN){
-    try { sessionStorage.setItem(ADMIN_SESSION_KEY, "1"); } catch(e){}
-    showToast("Доступ разрешён"); render();
-  } else if(pin) { showToast("Неверный код"); }
+  if(!pin) return;
+
+  if(!apiConfigured()){
+    try { sessionStorage.setItem(LOCAL_ADMIN_KEY, "1"); } catch(e){}
+    showToast("Локальный режим: доступ открыт");
+    openAdmin();
+    return;
+  }
+
+  try {
+    const res = await fetch(BOT_API_URL + "/api/auth", {
+      method:"POST",
+      headers:{"Content-Type":"application/json", "X-Admin-Pin": pin},
+      body:"{}"
+    });
+    const data = await res.json();
+    if(!res.ok || !data.ok) throw new Error(data.error || "unauthorized");
+    setAdminToken(data.token, data.expires);
+    showToast("Доступ разрешён");
+    openAdmin();
+  } catch(e){
+    showToast("Неверный код или доступ недоступен");
+  }
 }
 function adminLogout(){
-  try { sessionStorage.removeItem(ADMIN_SESSION_KEY); } catch(e){}
+  clearAdminToken();
+  try { sessionStorage.removeItem(LOCAL_ADMIN_KEY); } catch(e){}
   showToast("Вы вышли"); goHome();
 }
 if(new URLSearchParams(location.search).get("setup") === "1"){
@@ -331,18 +385,6 @@ const LINKS = {
   channel:"https://t.me/toooyaaa_s_channel", clicker:"https://t.me/toooyaaa_s_channel/3534"
 };
 
-/* SVG заглушки */
-function makePortraitSVG(){
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a1425"/><stop offset="1" stop-color="#0a0a0a"/></linearGradient></defs><rect width="400" height="500" fill="url(#bg)"/><circle cx="200" cy="240" r="62" fill="#3d2f56" opacity="0.85"/><path d="M75 500 Q75 330 200 330 Q325 330 325 500 Z" fill="#3d2f56" opacity="0.85"/></svg>`;
-  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
-}
-function makeBuildSVG(){
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><defs><linearGradient id="b2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0f1520"/><stop offset="1" stop-color="#0a0a0a"/></linearGradient></defs><rect width="400" height="300" fill="url(#b2)"/><rect x="40" y="40" width="70" height="90" rx="10" fill="#24304a" opacity="0.9"/><rect x="125" y="40" width="70" height="90" rx="10" fill="#2a3a2e" opacity="0.9"/><rect x="210" y="40" width="70" height="90" rx="10" fill="#3a2430" opacity="0.9"/><rect x="295" y="40" width="70" height="90" rx="10" fill="#3a3a24" opacity="0.9"/><rect x="40" y="145" width="325" height="16" rx="8" fill="#1a2230"/><rect x="40" y="175" width="240" height="16" rx="8" fill="#1a2230"/><rect x="40" y="205" width="290" height="16" rx="8" fill="#1a2230"/><text x="200" y="275" font-family="system-ui" font-size="13" fill="#5a5a6a" text-anchor="middle" letter-spacing="4">CHAMPION BUILD</text></svg>`;
-  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
-}
-const PORTRAIT_SVG = makePortraitSVG();
-const BUILD_SVG = makeBuildSVG();
-
 /* Демо-данные */
 const DEFAULT_CHAMPIONS = [
   {id:1,name:"Арманз",el:"Magic",frac:"High Elves",role:"Support",emoji:"🔮",
@@ -366,8 +408,8 @@ const DEFAULT_CHAMPIONS = [
    skills:[{name:"A1: Hex Bolt",mult:"1.8 ATK",desc:"Weakness."},
            {name:"A2: Life Bloom",mult:"—",desc:"Heal 20% + снимает дебафф."}]},
   {id:5,name:"Каэль",el:"Magic",frac:"Dark Elves",role:"Attack",emoji:"🧪",
-   desc:"Нюкер с ядом.", usePlaceholder:true,
-   buildUrl:BUILD_SVG, buildDesc:"Speed + HP. Savage + Crit Damage.",
+   desc:"Нюкер с ядом.",
+   buildUrl:"", buildDesc:"Speed + HP. Savage + Crit Damage.",
    base:{HP:13500,ATK:1300,DEF:950,SPD:98,ACC:30,RES:20,CDMG:60},
    skills:[{name:"A1: Acid Rain",mult:"2.0 ATK",desc:"Poison."},
            {name:"A2: Poisons",mult:"1.6 ATK",desc:"Массовый Poison."}]},
@@ -396,25 +438,29 @@ let gistError = "";
 function loadLocal(){
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if(raw){ const p = JSON.parse(raw); if(Array.isArray(p) && p.length) return p; }
+    if(raw){ const p = JSON.parse(raw); if(Array.isArray(p)) return p; }
   } catch(e){}
   return null;
 }
 function saveLocal(){
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(CHAMPIONS)); } catch(e){}
 }
-async function loadFromGist(){
+async function loadFromApi(){
+  if(!apiConfigured()) return false;
   try {
-    const res = await fetch(GIST_RAW_URL + "?t=" + Date.now(), {cache:"no-store"});
+    const res = await fetch(BOT_API_URL + "/api/champions?t=" + Date.now(), {cache:"no-store"});
     if(!res.ok) throw new Error("HTTP " + res.status);
-    const arr = await res.json();
-    if(!Array.isArray(arr) || !arr.length) throw new Error("Пустой ответ");
-    CHAMPIONS = arr; dataSource = "gist"; gistError = ""; saveLocal();
+    const data = await res.json();
+    if(!data.ok || !Array.isArray(data.champions)) throw new Error(data.error || "Некорректный ответ");
+    CHAMPIONS = data.champions;
+    dataSource = "gist";
+    gistError = "";
+    saveLocal();
     return true;
   } catch(e){ gistError = String(e.message || e); return false; }
 }
 async function initData(){
-  if(await loadFromGist()) return;
+  if(await loadFromApi()) return;
   const local = loadLocal();
   if(local){ CHAMPIONS = local; dataSource = "local"; return; }
   CHAMPIONS = JSON.parse(JSON.stringify(DEFAULT_CHAMPIONS)); dataSource = "default";
@@ -422,12 +468,13 @@ async function initData(){
 
 /* Хелперы */
 function esc(s){ return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+function toId(value){ const n = Number(value); return Number.isFinite(n) ? Math.trunc(n) : 0; }
 function elColor(el){ return EL_COLOR[el] || "#8a8a8a"; }
 function elRus(el){ return EL_RU[el] || el; }
 function roleRus(r){ return ROLE_RU[r] || r; }
 function fracRus(f){ return FACTIONS_RU[f] || f; }
 function getActiveFilterCount(){ return filters.elements.size + filters.roles.size + filters.factions.size; }
-function getUsedFactions(){ return [...new Set(CHAMPIONS.map(c=>c.frac))].sort(); }
+function getUsedFactions(){ return [...new Set(CHAMPIONS.map(c=>c.frac).filter(Boolean))].sort(); }
 function showToast(msg){
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg;
   document.body.appendChild(t); setTimeout(()=>t.remove(), 2400);
@@ -476,6 +523,8 @@ function adminEditChampion(id){
   adminEditing.portraitUrl = adminEditing.portraitUrl || "";
   adminEditing.buildUrl = adminEditing.buildUrl || "";
   adminEditing.buildDesc = adminEditing.buildDesc || "";
+  adminEditing.base = adminEditing.base || {};
+  for(const k of ["HP","ATK","DEF","SPD","ACC","RES","CDMG"]) adminEditing.base[k] = Number(adminEditing.base[k]) || 0;
   adminSkills = (c.skills||[]).map(s=>({...s})); adminIsNew=false; render();
 }
 function adminCancel(){ adminEditing=null; adminSkills=[]; render(); }
@@ -553,7 +602,7 @@ async function adminResetDefaults(){
 async function adminRefreshFromGist(){
   if(!isAdmin()) return;
   showToast("Обновляю...");
-  if(await loadFromGist()) showToast("Данные из Gist загружены");
+  if(await loadFromApi()) showToast("Данные с сервера загружены");
   else showToast("Ошибка: " + gistError);
   render();
 }
@@ -575,10 +624,15 @@ function adminImportJSON(){
     try {
       const arr = JSON.parse(await f.text());
       if(!Array.isArray(arr)) throw new Error("Ожидался массив");
+      if(!arr.length) throw new Error("Массив пуст");
+      arr.forEach((c, i) => {
+        if(!c || typeof c !== "object" || !String(c.name || "").trim())
+          throw new Error(`Запись ${i+1}: нет имени`);
+      });
       if(apiConfigured()){
         const result = await saveToGist("replace", {champions: arr});
         if(!result.ok) throw new Error(result.error);
-        showToast(`Импортировано в Gist: ${arr.length}`);
+        showToast(`Импортировано на сервер: ${arr.length}`);
       } else {
         CHAMPIONS = arr; dataSource = "imported"; saveLocal();
         showToast(`Импортировано локально: ${arr.length}`);
@@ -593,7 +647,8 @@ function adminImportJSON(){
 function getFilteredChampions(){
   const q = searchQuery.toLowerCase().trim();
   return CHAMPIONS.filter(c=>{
-    if(q && !c.name.toLowerCase().includes(q)) return false;
+    const name = String(c.name || "").toLowerCase();
+    if(q && !name.includes(q)) return false;
     if(filters.elements.size && !filters.elements.has(c.el)) return false;
     if(filters.roles.size && !filters.roles.has(c.role)) return false;
     if(filters.factions.size && !filters.factions.has(c.frac)) return false;
@@ -672,6 +727,7 @@ function renderHome(){
         <div class="ht-ico">${t.ico}</div><div class="ht-title">${t.title}</div>
         <div class="ht-desc">${t.desc}</div></div>`).join("")}
     </div>
+    ${dataSource === "default" ? `<div class="note">Показаны демонстрационные данные: библиотека пуста или сервер недоступен.</div>` : ``}
     <a class="donate-line" href="${LINKS.praice}" target="_blank" rel="noopener">
       <span class="ico">💎</span>
       <span class="txt"><strong>Донат и услуги</strong>Бусты, сборки, кланы — прайс</span>
@@ -686,8 +742,8 @@ function renderHome(){
 
 function renderAdminList(){
   const tg = getTelegramUserId();
-  const sess = (()=>{ try{ return sessionStorage.getItem(ADMIN_SESSION_KEY)==="1"; }catch(e){ return false; } })();
-  const method = tg && ADMIN_IDS.includes(tg) ? "Telegram ID" : (sess ? "PIN-код" : "—");
+  const sess = Boolean(getAdminToken()) || (()=>{ try{ return sessionStorage.getItem(LOCAL_ADMIN_KEY) === "1"; }catch(e){ return false; } })();
+  const method = tg && ADMIN_IDS.includes(tg) ? "Telegram ID" : (sess ? "Код/токен" : "—");
   const labels = {gist:"Gist (общий)",local:"Локально",default:"Стандартные",imported:"Импорт",loading:"Загрузка"};
   const srcLabel = labels[dataSource] || dataSource;
   const srcClass = dataSource === "gist" ? "gist" : "";
@@ -706,7 +762,7 @@ function renderAdminList(){
     ${!apiConfigured() ? `<div class="note danger">API не настроен. Сохранения идут только в localStorage — невидимы пользователям. Заполните <code>BOT_API_URL</code> в index.html.</div>` : ""}
     ${gistError ? `<div class="note">Gist: ${esc(gistError)}. Локальная копия.</div>` : ""}
     <div class="sync-grid">
-      <button class="admin-btn" onclick="adminRefreshFromGist()">↻ Обновить из Gist</button>
+      <button class="admin-btn" onclick="adminRefreshFromGist()">↻ Обновить с сервера</button>
       <button class="admin-btn" onclick="adminExportJSON()">📤 Экспорт JSON</button>
       <button class="admin-btn" onclick="adminImportJSON()">📥 Импорт JSON</button>
       <a class="admin-btn" href="https://t.me/${BOT_USERNAME}" target="_blank" rel="noopener" style="text-decoration:none;text-align:center">🤖 Открыть бота</a>
@@ -722,8 +778,8 @@ function renderAdminList(){
           <div class="info"><div class="n">${esc(c.name)}${c.buildUrl ? '<span class="admin-badge">🏗️</span>' : ''}</div>
             <div class="s">${elRus(c.el)} · ${fracRus(c.frac)} · ${roleRus(c.role)}</div></div>
           <div class="actions">
-            <button class="admin-btn" onclick="adminEditChampion(${c.id})">✏️</button>
-            <button class="admin-btn danger" onclick="adminDeleteChampion(${c.id})">🗑</button>
+            <button class="admin-btn" onclick="adminEditChampion(${toId(c.id)})">✏️</button>
+            <button class="admin-btn danger" onclick="adminDeleteChampion(${toId(c.id)})">🗑</button>
           </div>
         </div>`).join("")
     }
@@ -767,7 +823,7 @@ function renderAdminForm(){
       <div class="stats-grid">
         ${['HP','ATK','DEF','SPD','ACC','RES','CDMG'].map(k=>`
           <div class="field"><label>${k}</label>
-            <input type="number" value="${e.base[k]!=null?e.base[k]:0}" oninput="adminEditing.base.${k} = +this.value || 0"></div>
+            <input type="number" value="${Number(e.base?.[k]) || 0}" oninput="adminEditing.base.${k} = +this.value || 0"></div>
         `).join("")}
       </div>
       <div class="section-title">Способности (${adminSkills.length})</div>
@@ -813,12 +869,16 @@ function renderFilterPanel(){
 }
 
 function renderChampionList(){
-  const list = getFilteredChampions();
   const panel = filterPanelOpen ? renderFilterPanel() : "";
+  if(!CHAMPIONS.length){
+    return panel + `<p style="color:var(--muted);text-align:center;padding:40px 0">Библиотека пуста.</p>` +
+      (isAdmin() ? `<button class="btn" onclick="openAdmin()">+ Добавить чемпиона</button>` : ``);
+  }
+  const list = getFilteredChampions();
   const count = `<div class="result-count">Найдено: ${list.length} из ${CHAMPIONS.length}</div>`;
   if(!list.length) return panel + count + `<p style="color:var(--muted);text-align:center;padding:40px 0">Ничего не найдено</p>`;
   return panel + count + list.map(c=>`
-    <div class="list-item" onclick="push({type:'champion',id:${c.id}})">
+    <div class="list-item" onclick="push({type:'champion',id:${toId(c.id)}})">
       <div class="avatar">${c.emoji ? esc(c.emoji) : '❓'}</div>
       <div><div class="name">${esc(c.name)}</div>
         <div class="sub"><span class="el-dot" style="background:${elColor(c.el)}"></span>${elRus(c.el)} · ${fracRus(c.frac)} · ${roleRus(c.role)}</div></div>
@@ -829,8 +889,7 @@ function onSearch(){ searchQuery = document.getElementById("search").value; rend
 function renderChampionCard(id){
   const c = CHAMPIONS.find(x=>x.id===id); if(!c) return `<p>Не найден</p>`;
   let portrait;
-  if(c.usePlaceholder) portrait = `<img src="${PORTRAIT_SVG}" alt="${esc(c.name)}">`;
-  else if(c.portraitUrl) portrait = `<img src="${esc(c.portraitUrl)}" alt="${esc(c.name)}">`;
+  if(c.portraitUrl) portrait = `<img src="${esc(c.portraitUrl)}" alt="${esc(c.name)}">`;
   else portrait = `<div class="champ-portrait-emoji">${c.emoji ? esc(c.emoji) : '❓'}</div>`;
 
   const abilities = (c.skills||[]).map((s,i)=>{
@@ -858,7 +917,7 @@ function renderChampionCard(id){
         <div class="build-accordion-arrow">▾</div>
       </div>
       <div class="build-accordion-body">
-        <div class="build-img-wrap" onclick="openLightboxFor(${c.id})"><img src="${esc(c.buildUrl)}" alt="build"></div>
+        <div class="build-img-wrap" onclick="openLightboxFor(${toId(c.id)})"><img src="${esc(c.buildUrl)}" alt="build"></div>
         ${c.buildDesc ? `<div class="build-accordion-caption">${esc(c.buildDesc)}</div>`:""}
       </div></div>`;
   } else {
@@ -880,7 +939,7 @@ function renderChampionCard(id){
     ${abilities || `<p style="color:var(--muted);font-size:12px">Способности не добавлены</p>`}
     <div class="section-title">Сборка</div>
     ${build}
-    <button class="btn" onclick="openCritFor(${c.id})">💥 Рассчитать урон</button>
+    <button class="btn" onclick="openCritFor(${toId(c.id)})">💥 Рассчитать урон</button>
   `;
 }
 
@@ -894,10 +953,11 @@ function renderGuideList(){
 }
 function setGuideFilter(c){ guideFilter = c; render(); }
 function renderGuideDetail(id){
-  const g = GUIDES.find(x=>x.id===id);
-  return `<h1 style="font-size:18px">${g.title}</h1>
-    <div class="tags"><span class="tag">${g.cat}</span></div>
-    <p style="color:var(--muted);font-size:13px;line-height:1.5;margin-top:12px">${g.desc}</p>
+  const g = GUIDES.find(x=>x.id===toId(id));
+  if(!g) return `<p style="color:var(--muted)">Гайд не найден</p>`;
+  return `<h1 style="font-size:18px">${esc(g.title)}</h1>
+    <div class="tags"><span class="tag">${esc(g.cat)}</span></div>
+    <p style="color:var(--muted);font-size:13px;line-height:1.5;margin-top:12px">${esc(g.desc)}</p>
     <div class="note">Заглушка гайда.</div>`;
 }
 
@@ -913,12 +973,16 @@ function openDonate(){ window.open(LINKS.praice, "_blank"); }
 
 let critState = {champId:"",atk:"",mult:"",cdmg:"",def:"",ignore:""};
 function openCritFor(champId){
-  const c = CHAMPIONS.find(x=>x.id===champId);
-  critState = {champId, atk:c.base.ATK, mult:"2.0", cdmg:c.base.CDMG, def:"0", ignore:"0"};
+  const id = toId(champId);
+  const c = CHAMPIONS.find(x=>toId(x.id) === id);
+  if(!c){ showToast("Чемпион не найден"); return; }
+  const base = c.base || {};
+  critState = {champId: id, atk: Number(base.ATK) || 0, mult:"2.0",
+               cdmg: Number(base.CDMG) || 0, def:"0", ignore:"0"};
   view="tab"; currentTab="tools"; stack=[{type:"crit"}]; render();
 }
 function renderCrit(){
-  const opts = CHAMPIONS.map(c=>`<option value="${c.id}" ${critState.champId==c.id?'selected':''}>${esc(c.name)}</option>`).join("");
+  const opts = CHAMPIONS.map(c=>`<option value="${toId(c.id)}" ${critState.champId==toId(c.id)?'selected':''}>${esc(c.name)}</option>`).join("");
   return `
     <h1 style="font-size:18px;margin:0 0 12px">💥 Калькулятор крит. урона</h1>
     <div class="field"><label>Чемпион</label><select id="f_champ" onchange="critUpdate()"><option value="">—</option>${opts}</select></div>
@@ -948,7 +1012,22 @@ function critUpdate(){
     <div class="row"><span>Сырой</span><span>${Math.round(raw)}</span></div>
     <div class="row"><span>Митигация</span><span>×${mit.toFixed(2)}</span></div></div>`;
 }
+const SHARD_KEY = "biblio_shards_v1";
 let shardState = {type:"Ancient", count:0};
+function loadShards(){
+  try {
+    const raw = localStorage.getItem(SHARD_KEY);
+    if(!raw) return;
+    const parsed = JSON.parse(raw);
+    if(parsed && typeof parsed === "object"){
+      shardState.type = String(parsed.type || "Ancient");
+      shardState.count = Number(parsed.count) || 0;
+    }
+  } catch(e){}
+}
+function saveShards(){
+  try { localStorage.setItem(SHARD_KEY, JSON.stringify(shardState)); } catch(e){}
+}
 function renderShards(){
   return `<h1 style="font-size:18px">🎲 Учёт шардов</h1>
     <div class="field"><label>Тип</label><select id="s_type" onchange="shardUpdate()">
@@ -958,10 +1037,12 @@ function renderShards(){
       <div style="font-size:36px;font-weight:700;color:var(--accent)">${shardState.count}</div>
       <div style="color:var(--muted);font-size:12px">призывов без легендарного</div>
     </div>
-    <button class="btn" onclick="shardState.count++;render()">+1 призыв</button>
-    <button class="btn secondary" onclick="shardState.count=0;render()">Сбросить</button>`;
+    <button class="btn" onclick="shardAdd()">+1 призыв</button>
+    <button class="btn secondary" onclick="shardReset()">Сбросить</button>`;
 }
-function shardUpdate(){ shardState.type = document.getElementById("s_type").value; render(); }
+function shardAdd(){ shardState.count++; saveShards(); render(); }
+function shardReset(){ shardState.count = 0; saveShards(); render(); }
+function shardUpdate(){ shardState.type = document.getElementById("s_type").value; saveShards(); render(); }
 
 function renderMore(){
   const items = [
@@ -983,6 +1064,7 @@ function renderMore(){
 async function initApp(){
   if(window.Telegram && Telegram.WebApp){ Telegram.WebApp.ready(); Telegram.WebApp.expand(); }
   document.getElementById("main").innerHTML = '<div class="loading">Загружаю данные...</div>';
+  loadShards();
   await initData(); render();
 }
 initApp();

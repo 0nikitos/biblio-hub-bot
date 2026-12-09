@@ -734,7 +734,7 @@ async function adminDeleteGuide(id) {
   else showToast("❌ " + result.error);
 }
 
-async function uploadGuideImage(input) {
+async function uploadChampionImage(input, type) {
   if(!input.files || !input.files[0] || isUploadingImage) return;
   if(!apiConfigured()) { showToast("API не настроен"); return; }
   
@@ -764,18 +764,17 @@ async function uploadGuideImage(input) {
 
     if(!data.ok) throw new Error(data.error || "unknown error");
     
-    const ta = document.getElementById("adminGuideText");
-    const tag = `\n[img:${data.file_id}]\n`;
-    if (ta.selectionStart || ta.selectionStart === 0) {
-      const startPos = ta.selectionStart;
-      const endPos = ta.selectionEnd;
-      ta.value = ta.value.substring(0, startPos) + tag + ta.value.substring(endPos, ta.value.length);
-      ta.selectionStart = ta.selectionEnd = startPos + tag.length;
-    } else {
-      ta.value += tag;
+    if (type === 'portrait') {
+      adminEditing.portraitFileId = data.file_id;
+      adminEditing.portraitUrl = ""; // Очищаем URL, чтобы приоритет был у загруженного файла
+      adminEditing.emoji = "🖼️";
+    } else if (type === 'build') {
+      adminEditing.buildFileId = data.file_id;
+      adminEditing.buildUrl = "";
     }
-    adminGuideEditing.text = ta.value;
-    showToast("Картинка добавлена!");
+    
+    showToast("Картинка загружена!");
+    render(); // Перерисовываем форму, чтобы показать превью
   } catch(e) {
     showToast("Ошибка: " + e.message);
   } finally {

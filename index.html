@@ -1029,14 +1029,7 @@ function renderAdminForm(){
   e.base = e.base || {HP:0,ATK:0,DEF:0,SPD:0,ACC:0,RES:0,CDMG:0};
   const els = ["Magic","Force","Spirit","Void"];
   const roles = ["Attack","Defense","HP","Support"];
-  const factions = ["Высшие эльфы", "Баннереты","Sacred Order": "Священный орден", "Barbarians": "Варвары","Ogryn Tribes": "Племена огринов","Lizardmen": "Ящеролюды","Skinwalkers": "Оборотни",
-    "Orcs": "Орки",
-    "Demonspawn": "Демоны",
-    "Undead Hordes": "Орды нежити",
-    "Dark Elves": "Тёмные эльфы",
-    "Knight Revenant": "Отступники",
-    "Shadowkin": "Воины Сумрака",
-    "Dwarves": "Дворфы","];
+  const factions = getUsedFactions();
   if(!factions.includes(e.frac)) factions.push(e.frac || "High Elves");
   factions.sort();
   const saveLabel = apiConfigured() ? "💾 Сохранить в Gist" : "💾 Сохранить локально";

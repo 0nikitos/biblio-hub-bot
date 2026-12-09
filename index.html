@@ -416,15 +416,15 @@ if(new URLSearchParams(location.search).get("setup") === "1"){
 /* ============================================================
    СПРАВОЧНИКИ
    ============================================================ */
-const EL_RU = {Magic:"Магия",Force:"Сила",Spirit:"Дух",Void:"Пустота"};
+const EL_RU = {Magic:"Магия",Force:"Сила",Spirit:"Дух",Void:"Темные"};
 const EL_COLOR = {Magic:"#a855f7",Force:"#ef4444",Spirit:"#22c55e",Void:"#d946ef"};
 const ROLE_RU = {Attack:"Атака",Defense:"Защита",HP:"HP",Support:"Поддержка"};
 const FACTIONS_RU = {
-  "High Elves":"Высшие эльфы","Banner Lords":"Лорды знамён","Sacred Order":"Священный орден",
-  "Barbarians":"Варвары","Ogryn Tribes":"Племена огринов","Lizardmen":"Ящеролюды",
-  "Skinwalkers":"Скиноходы","Orcs":"Орки","Demonspawn":"Порождения демонов",
-  "Undead Hordes":"Орды нежити","Dark Elves":"Тёмные эльфы","Knight Revenant":"Рыцари-призраки",
-  "Shadowkin":"Теневики","Dwarves":"Гномы"
+  "High Elves":"Высшие эльфы","Banner Lords":"Баннереты","Sacred Order":"Священный орден",
+  "Barbarians":"Варвары","Ogryn Tribes":"Племя огринов","Lizardmen":"Ящеролюды",
+  "Skinwalkers":"Оборотни","Orcs":"Орки","Demonspawn":"Демоны",
+  "Undead Hordes":"Орды нежити","Dark Elves":"Тёмные эльфы","Knight Revenant":"Отступники",
+  "Shadowkin":"Воины Сумрака","Dwarves":"Дворфы"
 };
 const LINKS = {
   praice:"https://t.me/toooyaaa_s_channel/4647", chat:"https://t.me/raidShadowLegend",
@@ -647,7 +647,7 @@ async function adminSaveForm(){
   }
 
   isSavingChamp = true;
-  showToast("Сохраняю в Gist...");
+  showToast("Сохранение");
   
   const result = await saveToGist("upsert", {champion: adminEditing});
   isSavingChamp = false;
@@ -655,7 +655,7 @@ async function adminSaveForm(){
   if(result.ok){
     const wasNew = adminIsNew;
     adminEditing=null; adminSkills=[]; adminIsNew=false;
-    showToast(wasNew ? "✅ Добавлен в Gist" : "✅ Сохранено в Gist");
+    showToast(wasNew ? "Сохранение в базу" : "Сохранено в базе");
     render();
   } else {
     showToast("❌ " + result.error);
@@ -672,7 +672,7 @@ async function adminDeleteChampion(id){
 
   showToast("Удаляю из Gist...");
   const result = await saveToGist("delete", {id});
-  if(result.ok){ showToast("✅ Удалено из Gist"); render(); }
+  if(result.ok){ showToast("Удалено из базы"); render(); }
   else showToast("❌ " + result.error);
 }
 
@@ -848,7 +848,7 @@ function render(){
   if(view === "admin" && !isAdmin()){ view="home"; adminEditing=null; adminSkills=[]; adminGuideEditing=null; }
 
   if(view === "home"){
-    title.textContent = "Библиотека Raid";
+    title.textContent = "Библиотека";
     homeBtn.classList.add("hidden"); searchRow.classList.add("hidden"); tabbar.classList.add("hidden");
     main.innerHTML = renderHome(); return;
   }

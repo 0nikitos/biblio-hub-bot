@@ -1673,19 +1673,37 @@ async def handle_api_upload(request: web.Request):
         data = file_field.file.read()
         if not data:
             return json_err(request, "empty file")
-        data = adjust_image_for_telegram(data) 
-        # Отправляем картинку админу, чтобы получить file_id
-        msg = await _bot_instance.send_photo(
-            chat_id=ADMIN_ID,
-            photo=BufferedInputFile(data, filename="guide_image.jpg"),
-            caption="📖 Картинка для гайда"
-        )
-        file_id = msg.photo[-1].file_id
+        
+        # --- НАЧАЛО РЕШЕНИЯ 1 ---
+        file_id = None
+        try:
+            # 1. Пытаемся отправить как обычное фото
+            msg = await _bot_instance.send_photo(
+                chat_id=ADMIN_ID,
+                photo=BufferedInputFile(data, filename="guide_image.jpg"),
+                caption="📖 Картинка для гайда"
+            )
+            file_id = msg.photo[-1].file_id
+        except Exception as e:
+            # 2. Если Telegram ругается на размеры (PHOTO_INVALID_DIMENSIONS), отправляем как документ
+            if "PHOTO_INVALID_DIMENSIONS" in str(e) or "Bad Request" in str(e):
+                log.warning("Фото не подошло по размерам, отправляю как документ.")
+                msg = await _bot_instance.send_document(
+                    chat_id=ADMIN_ID,
+                    document=BufferedInputFile(data, filename="guide_image.jpg"),
+                    caption="📖 Картинка для гайда (файлом)"
+                )
+                file_id = msg.document.file_id
+            else:
+                # Если это какая-то другая ошибка, пробрасываем её дальше
+                raise e
+        
         return json_ok(request, {"file_id": file_id})
+     
+        
     except Exception as e:
         log.exception("Ошибка загрузки изображения для гайда")
         return json_err(request, str(e), 500)
-
 
 async def handle_api_save(request: web.Request):
     if not _origin_allowed(request.headers.get("Origin", "")):

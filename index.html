@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Biblio Hub</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root{--bg:#000;--card:#141414;--card2:#1e1e1e;--text:#f2f2f2;--muted:#8a8a8a;
+    --accent:#4ea1ff;--line:#2a2a2a;--ok:#4dd07a;--yellow:#ffd54a}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    background:var(--bg);color:var(--text);padding-bottom:64px}
+  header{position:sticky;top:0;background:var(--bg);padding:12px 16px 8px;
+    border-bottom:1px solid var(--line);z-index:10}
+  .header-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+  h1{font-size:17px;margin:0}
+  .home-btn{background:var(--card);border:1px solid var(--line);color:var(--text);
+    border-radius:8px;padding:6px 10px;font-size:16px;cursor:pointer}
+  .search-row{display:flex;gap:8px}
+  .search{flex:1;padding:10px 12px;border-radius:10px;border:1px solid var(--line);
+    background:var(--card);color:var(--text);font-size:14px;outline:none}
+  .filter-btn{background:var(--card);border:1px solid var(--line);color:var(--text);
+    padding:10px 12px;border-radius:10px;font-size:14px;cursor:pointer;
+    display:flex;align-items:center;gap:4px;font-family:inherit}
+  .filter-btn.active{border-color:var(--accent);color:var(--accent)}
+  .filter-badge{background:var(--accent);color:#000;font-size:10px;font-weight:700;
+    padding:1px 6px;border-radius:8px;min-width:16px;text-align:center}
+  main{padding:12px 16px}
+  .tabbar{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--bg);
+    border-top:1px solid var(--line);padding:6px 0 8px;z-index:20}
+  .tabbar button{flex:1;background:none;border:none;color:var(--muted);font-size:11px;
+    padding:6px 0;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer}
+  .tabbar button.active{color:var(--accent)}
+  .tabbar .ico{font-size:18px}
+  .chip-row{display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;margin-bottom:8px}
+  .chip{white-space:nowrap;padding:7px 12px;border-radius:16px;background:var(--card);
+    border:1px solid var(--line);color:var(--muted);font-size:13px;cursor:pointer}
+  .chip.active{background:var(--accent);color:#000;border-color:var(--accent);font-weight:600}
+  .card{background:var(--card);border-radius:12px;padding:12px;margin-bottom:10px;
+    cursor:pointer;border:1px solid var(--line)}
+  .card h3{margin:0 0 4px;font-size:15px}
+  .card p{margin:0;color:var(--muted);font-size:13px;line-height:1.4}
+  .tags{margin-top:6px;display:flex;gap:6px;flex-wrap:wrap}
+  .tag{font-size:11px;padding:2px 8px;border-radius:8px;background:var(--card2);color:var(--muted)}
+  .list-item{display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--card);
+    border-radius:12px;margin-bottom:8px;cursor:pointer;border:1px solid var(--line)}
+  .avatar{width:42px;height:42px;border-radius:10px;background:var(--card2);
+    display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0}
+  .list-item .name{font-size:14px;font-weight:600}
+  .list-item .sub{font-size:12px;color:var(--muted);margin-top:2px}
+  .el-dot{display:inline-block;width:8px;height:8px;border-radius:50%;
+    margin-right:5px;vertical-align:middle}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .tool{background:var(--card);border-radius:12px;padding:14px;border:1px solid var(--line);cursor:pointer}
+  .tool .ico{font-size:24px;margin-bottom:6px}
+  .tool .name{font-size:13px;font-weight:600;margin-bottom:2px}
+  .tool .status{font-size:11px;color:var(--muted)}
+  .status.new{color:var(--ok)}
+  .status.link{color:#f0b429}
+  .back{background:none;border:none;color:var(--accent);font-size:14px;
+    padding:0;margin-bottom:12px;cursor:pointer}
+  .field{margin-bottom:10px}
+  .field label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+  .field input,.field select{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);
+    background:var(--card);color:var(--text);font-size:14px;outline:none;font-family:inherit}
+  .btn{width:100%;padding:12px;border-radius:10px;border:none;background:var(--accent);
+    color:#000;font-weight:700;font-size:14px;margin-top:6px;cursor:pointer;font-family:inherit}
+  .btn.secondary{background:var(--card2);color:var(--text);margin-top:8px}
+  .result{background:var(--card2);border-radius:10px;padding:12px;margin-top:12px}
+  .result .big{font-size:22px;font-weight:700;color:var(--accent)}
+  .result .row{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:4px}
+  .note{font-size:12px;color:#f0b429;background:#1a1608;padding:10px;border-radius:8px;
+    margin-top:10px;line-height:1.4}
+  .note.danger{color:#f44336;background:#2a1414}
+  .note.ok{color:var(--ok);background:#0f1a12}
+  .hidden{display:none !important}
+  .section-title{font-size:12px;color:var(--muted);text-transform:uppercase;
+    letter-spacing:.5px;margin:16px 0 8px}
+  .filter-panel{background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:12px;margin-bottom:12px}
+  .filter-group{margin-bottom:12px}.filter-group:last-child{margin-bottom:0}
+  .filter-group-title{font-size:11px;color:var(--muted);text-transform:uppercase;
+    letter-spacing:.5px;margin-bottom:6px}
+  .filter-chips{display:flex;flex-wrap:wrap;gap:6px}
+  .filter-chip{padding:6px 10px;border-radius:14px;background:var(--card2);
+    border:1px solid var(--line);color:var(--text);font-size:12px;cursor:pointer}
+  .filter-chip.active{background:var(--accent);color:#000;border-color:var(--accent);font-weight:600}
+  .result-count{font-size:12px;color:var(--muted);margin-bottom:10px;padding:0 4px}
+  .champ-header{display:flex;gap:14px;align-items:flex-start;margin-bottom:16px}
+  .champ-portrait{width:110px;height:130px;flex-shrink:0;border-radius:12px;
+    overflow:hidden;border:1px solid var(--line);background:#0a0a0a}
+  .champ-portrait img{width:100%;height:100%;object-fit:cover;display:block}
+  .champ-portrait-emoji{width:100%;height:100%;display:flex;align-items:center;
+    justify-content:center;font-size:64px;
+    background:radial-gradient(circle at 50% 60%,#2a2035 0%,#0a0a0a 80%)}
+  .champ-info{flex:1;min-width:0}
+  .champ-name{font-size:20px;font-weight:800;line-height:1.15;margin:0 0 6px}
+  .champ-meta{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px;line-height:1.4}
+  .champ-desc{font-size:11px;color:#a8a8a8;line-height:1.45;margin-top:8px;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  .ability{background:var(--card);border:1px solid var(--line);border-radius:12px;
+    margin-bottom:8px;overflow:hidden}
+  .ability-head{display:flex;align-items:center;gap:10px;padding:10px;cursor:pointer}
+  .ability-thumb{width:44px;height:44px;flex-shrink:0;border-radius:10px;
+    background:var(--card2);display:flex;align-items:center;justify-content:center;
+    font-size:20px;border:1px dashed #3a3a3a;color:#6a6a7a}
+  .ability-title{flex:1;min-width:0}
+  .ability-name{font-size:13px;font-weight:700;line-height:1.25}
+  .ability-sub{font-size:11px;color:var(--muted);margin-top:2px}
+  .ability-arrow{font-size:14px;color:var(--muted);transition:transform .18s ease}
+  .ability.open .ability-arrow{transform:rotate(180deg)}
+  .ability-body{display:none;padding:0 12px 12px;font-size:13px;line-height:1.55;color:#c8c8c8}
+  .ability.open .ability-body{display:block}
+  .ability-body .mult-row{display:flex;justify-content:space-between;padding:6px 0;
+    border-top:1px solid var(--line);margin-top:8px;font-size:12px;color:var(--muted)}
+  .ability-body .mult-row span:last-child{color:var(--accent);font-weight:600}
+  .build-accordion{background:var(--card);border:1px solid var(--line);border-radius:12px;
+    margin-bottom:16px;overflow:hidden}
+  .build-accordion-head{display:flex;align-items:center;gap:10px;padding:10px;cursor:pointer}
+  .build-accordion-icon{width:44px;height:44px;border-radius:10px;background:var(--card2);
+    display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0}
+  .build-accordion-title{flex:1;min-width:0}
+  .build-accordion-name{font-size:13px;font-weight:700}
+  .build-accordion-sub{font-size:11px;color:var(--muted);margin-top:2px}
+  .build-accordion-arrow{font-size:14px;color:var(--muted);transition:transform .18s ease}
+  .build-accordion.open .build-accordion-arrow{transform:rotate(180deg)}
+  .build-accordion-body{display:none;padding:0 12px 12px}
+  .build-accordion.open .build-accordion-body{display:block}
+  .build-img-wrap{background:#0a0a0a;border-radius:10px;padding:8px;cursor:zoom-in;
+    display:flex;justify-content:center;border:1px solid var(--line)}
+  .build-img-wrap img{max-width:100%;max-height:180px;object-fit:contain;border-radius:6px}
+  .build-accordion-caption{font-size:12px;color:var(--muted);line-height:1.4;
+    margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+  .build-image{background:var(--card);border:1px dashed #3a3a3a;border-radius:14px;
+    padding:30px 14px;text-align:center;cursor:pointer;margin-bottom:16px}
+  .build-icon{font-size:38px;margin-bottom:8px;opacity:.6}
+  .build-text{font-size:13px;font-weight:700;margin-bottom:2px}
+  .build-sub{font-size:11px;color:var(--muted)}
+  .lightbox{position:fixed;inset:0;background:rgba(0,0,0,.95);z-index:200;
+    display:flex;align-items:center;justify-content:center;padding:16px;cursor:zoom-out}
+  .lightbox img{max-width:100%;max-height:100%;object-fit:contain;border-radius:8px}
+  .toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);
+    background:#2a2a2a;color:#fff;padding:10px 16px;border-radius:10px;
+    font-size:13px;z-index:100;max-width:85%;box-shadow:0 4px 20px rgba(0,0,0,.5)}
+  .home-hero{padding:8px 0 16px;text-align:center}
+  .brand{font-size:34px;font-weight:900;letter-spacing:3px;text-transform:uppercase;
+    line-height:1.05;margin:0 0 6px}
+  .brand .biblio{color:#fff}.brand .hub{color:var(--yellow)}
+  .home-hero p{color:var(--muted);font-size:12px;margin:0}
+  .home-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;max-width:320px;margin:0 auto}
+  .home-tile{background:var(--card);border:1px solid var(--line);border-radius:14px;
+    aspect-ratio:1/1;padding:10px;cursor:pointer;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;text-align:center;gap:6px}
+  .home-tile:active{background:var(--card2);transform:scale(.96)}
+  .home-tile .ht-ico{font-size:26px;width:46px;height:46px;border-radius:12px;
+    background:var(--card2);display:flex;align-items:center;justify-content:center}
+  .home-tile .ht-title{font-size:13px;font-weight:700}
+  .home-tile .ht-desc{font-size:10px;color:var(--muted);line-height:1.25;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .donate-line{display:flex;align-items:center;gap:10px;margin-top:14px;padding:11px 14px;
+    background:linear-gradient(135deg,rgba(78,161,255,.07),rgba(255,213,74,.05));
+    border:1px solid var(--line);border-radius:12px;text-decoration:none;color:inherit}
+  .donate-line .ico{font-size:18px;flex-shrink:0}
+  .donate-line .txt{flex:1;font-size:11px;color:var(--muted);line-height:1.4}
+  .donate-line .txt strong{display:block;color:var(--text);font-size:13px;margin-bottom:1px}
+  .donate-line .arr{color:var(--muted);font-size:15px}
+  .admin-link{display:flex;align-items:center;justify-content:center;gap:8px;
+    margin-top:10px;padding:10px 14px;color:var(--accent);font-size:11px;cursor:pointer;
+    font-weight:600;border:1px solid rgba(78,161,255,.25);border-radius:10px;
+    background:rgba(78,161,255,.05)}
+  .admin-bot-link{display:flex;align-items:center;justify-content:center;gap:8px;
+    margin-top:8px;padding:10px 14px;color:var(--muted);font-size:11px;
+    border:1px dashed var(--line);border-radius:10px;text-decoration:none}
+  .admin-identity{background:var(--card2);border:1px solid var(--line);border-radius:10px;
+    padding:10px 12px;margin-bottom:12px;display:flex;align-items:center;gap:10px;
+    font-size:11px;color:var(--muted);flex-wrap:wrap}
+  .admin-identity .id{font-family:monospace;color:var(--text);font-size:12px;
+    background:var(--card);padding:1px 6px;border-radius:6px}
+  .admin-identity .badge{background:rgba(78,161,255,.15);color:var(--accent);
+    padding:2px 8px;border-radius:6px;font-weight:600;font-size:10px}
+  .admin-identity .source{background:var(--card);padding:2px 8px;border-radius:6px;font-size:10px}
+  .admin-identity .source.gist{color:var(--ok)}
+  .admin-identity .source.api{color:var(--accent)}
+  .admin-title{font-size:15px;font-weight:700;margin-bottom:12px}
+  .admin-card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:10px;margin-bottom:8px;display:flex;align-items:center;gap:10px}
+  .admin-card .avatar{width:38px;height:38px;border-radius:8px;background:var(--card2);
+    display:flex;align-items:center;justify-content:center;font-size:16px;flex-shrink:0}
+  .admin-card .info{flex:1;min-width:0}
+  .admin-card .info .n{font-size:13px;font-weight:600}
+  .admin-card .info .s{font-size:11px;color:var(--muted);margin-top:1px}
+  .admin-card .actions{display:flex;gap:6px}
+  .admin-btn{padding:6px 10px;border-radius:8px;border:1px solid var(--line);
+    background:var(--card2);color:var(--text);font-size:11px;cursor:pointer;font-family:inherit}
+  .admin-btn.danger{color:#f44336;border-color:#5a1a1a}
+  .admin-badge{display:inline-block;font-size:10px;padding:1px 6px;border-radius:6px;
+    background:var(--card2);color:var(--muted);margin-left:6px}
+  .admin-form{display:flex;flex-direction:column;gap:10px}
+  .admin-form .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .admin-form textarea{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);
+    background:var(--card);color:var(--text);font-size:13px;outline:none;
+    font-family:inherit;resize:vertical;min-height:60px}
+  .admin-form .stats-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .skill-editor{background:var(--card2);border-radius:10px;padding:10px;margin-bottom:8px}
+  .skill-editor .skill-editor-head{display:flex;justify-content:space-between;
+    align-items:center;margin-bottom:8px;font-size:12px;color:var(--muted)}
+  .build-preview{background:#0a0a0a;border:1px solid var(--line);border-radius:10px;
+    overflow:hidden;margin-top:6px;display:flex;justify-content:center;padding:8px}
+  .build-preview img{max-width:100%;max-height:180px;object-fit:contain;border-radius:6px}
+  .sync-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+  .sync-grid .admin-btn{padding:10px;font-size:12px;text-align:center;text-decoration:none}
+  .loading{text-align:center;padding:40px 0;color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-row">
+    <h1 id="title">Библиотека Raid</h1>
+    <button id="homeBtn" class="home-btn hidden" onclick="goHome()">🏠</button>
+  </div>
+  <div class="search-row hidden" id="searchRow">
+    <input class="search" id="search" placeholder="Поиск чемпиона..." oninput="onSearch()">
+    <button class="filter-btn" id="filterBtn" onclick="toggleFilters()">🔽<span class="filter-badge hidden" id="filterBadge">0</span></button>
+  </div>
+</header>
+
+<main id="main"></main>
+
+<nav class="tabbar hidden" id="tabbar">
+  <button data-tab="champions" onclick="openTab('champions')"><span class="ico">🗡️</span>Чемпионы</button>
+  <button data-tab="guides" onclick="openTab('guides')"><span class="ico">📖</span>Гайды</button>
+  <button data-tab="tools" onclick="openTab('tools')"><span class="ico">🧮</span>Инструменты</button>
+  <button data-tab="more" onclick="openTab('more')"><span class="ico">⚙️</span>Ещё</button>
+</nav>
+
+<div class="lightbox hidden" id="lightbox" onclick="closeLightbox()">
+  <img id="lightboxImg" src="" alt="">
+</div>
+
+<script>
+/* ============================================================
+   🔐 АДМИН-КОНФИГ
+   ============================================================ */
+const ADMIN_IDS = [];             // ВАШ TELEGRAM ID (число), например [123456789]
+const ADMIN_PIN = "biblio2026";   // ДОЛЖЕН совпадать с ADMIN_PIN на сервере бота
+const ADMIN_SESSION_KEY = "biblio_admin_session";
+
+/* ============================================================
+   🌐 API
+   Если BOT_API_URL пуст — сохранения идут только в localStorage.
+   Заполните после деплоя бота на Railway.
+   ============================================================ */
+const BOT_API_URL = "";           // например "https://biblio-bot.up.railway.app"
+const GIST_RAW_URL = "https://gist.githubusercontent.com/USER/ID/raw/champions.json";
+const BOT_USERNAME = "YOUR_BOT";  // без @
+
+function apiConfigured(){
+  return BOT_API_URL && BOT_API_URL.startsWith("http");
+}
+
+async function saveToGist(action, payload){
+  if(!apiConfigured()) return {ok:false, error:"API не настроен"};
+  const initData = window.Telegram?.WebApp?.initData || "";
+  const headers = {"Content-Type":"application/json", "X-Admin-Pin": ADMIN_PIN};
+  if(initData) headers["X-Init-Data"] = initData;
+
+  try {
+    const res = await fetch(BOT_API_URL + "/api/save", {
+      method:"POST", headers,
+      body: JSON.stringify({action, ...payload})
+    });
+    const data = await res.json();
+    if(!data.ok) throw new Error(data.error || "unknown error");
+    if(data.champions){
+      CHAMPIONS = data.champions;
+      dataSource = "gist";
+      saveLocal();
+    }
+    return {ok:true};
+  } catch(e){
+    return {ok:false, error: String(e.message || e)};
+  }
+}
+
+/* ============================================================
+   ДОСТУП
+   ============================================================ */
+function getTelegramUserId(){
+  try { return window.Telegram?.WebApp?.initDataUnsafe?.user?.id || null; } catch(e){ return null; }
+}
+function isAdmin(){
+  const tg = getTelegramUserId();
+  if(tg && ADMIN_IDS.includes(tg)) return true;
+  try { return sessionStorage.getItem(ADMIN_SESSION_KEY) === "1"; } catch(e){ return false; }
+}
+function requestAdminAccess(){
+  if(isAdmin()){ openAdmin(); return; }
+  const pin = prompt("Введите код администратора:");
+  if(pin === ADMIN_PIN){
+    try { sessionStorage.setItem(ADMIN_SESSION_KEY, "1"); } catch(e){}
+    showToast("Доступ разрешён"); render();
+  } else if(pin) { showToast("Неверный код"); }
+}
+function adminLogout(){
+  try { sessionStorage.removeItem(ADMIN_SESSION_KEY); } catch(e){}
+  showToast("Вы вышли"); goHome();
+}
+if(new URLSearchParams(location.search).get("setup") === "1"){
+  setTimeout(requestAdminAccess, 400);
+}
+
+/* ============================================================
+   СПРАВОЧНИКИ
+   ============================================================ */
+const EL_RU = {Magic:"Магия",Force:"Сила",Spirit:"Дух",Void:"Пустота"};
+const EL_COLOR = {Magic:"#a855f7",Force:"#ef4444",Spirit:"#22c55e",Void:"#d946ef"};
+const ROLE_RU = {Attack:"Атака",Defense:"Защита",HP:"HP",Support:"Поддержка"};
+const FACTIONS_RU = {
+  "High Elves":"Высшие эльфы","Banner Lords":"Лорды знамён","Sacred Order":"Священный орден",
+  "Barbarians":"Варвары","Ogryn Tribes":"Племена огринов","Lizardmen":"Ящеролюды",
+  "Skinwalkers":"Скиноходы","Orcs":"Орки","Demonspawn":"Порождения демонов",
+  "Undead Hordes":"Орды нежити","Dark Elves":"Тёмные эльфы","Knight Revenant":"Рыцари-призраки",
+  "Shadowkin":"Теневики","Dwarves":"Гномы"
+};
+const LINKS = {
+  praice:"https://t.me/toooyaaa_s_channel/4647", chat:"https://t.me/raidShadowLegend",
+  rules:"https://telegra.ph/Pravila-chata-i-Biblioteki-11-06",
+  clansJoin:"https://t.me/raidSL_clan", clansSearch:"https://t.me/toooyaaa_s_clans",
+  channel:"https://t.me/toooyaaa_s_channel", clicker:"https://t.me/toooyaaa_s_channel/3534"
+};
+
+/* SVG заглушки */
+function makePortraitSVG(){
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a1425"/><stop offset="1" stop-color="#0a0a0a"/></linearGradient></defs><rect width="400" height="500" fill="url(#bg)"/><circle cx="200" cy="240" r="62" fill="#3d2f56" opacity="0.85"/><path d="M75 500 Q75 330 200 330 Q325 330 325 500 Z" fill="#3d2f56" opacity="0.85"/></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+function makeBuildSVG(){
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><defs><linearGradient id="b2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0f1520"/><stop offset="1" stop-color="#0a0a0a"/></linearGradient></defs><rect width="400" height="300" fill="url(#b2)"/><rect x="40" y="40" width="70" height="90" rx="10" fill="#24304a" opacity="0.9"/><rect x="125" y="40" width="70" height="90" rx="10" fill="#2a3a2e" opacity="0.9"/><rect x="210" y="40" width="70" height="90" rx="10" fill="#3a2430" opacity="0.9"/><rect x="295" y="40" width="70" height="90" rx="10" fill="#3a3a24" opacity="0.9"/><rect x="40" y="145" width="325" height="16" rx="8" fill="#1a2230"/><rect x="40" y="175" width="240" height="16" rx="8" fill="#1a2230"/><rect x="40" y="205" width="290" height="16" rx="8" fill="#1a2230"/><text x="200" y="275" font-family="system-ui" font-size="13" fill="#5a5a6a" text-anchor="middle" letter-spacing="4">CHAMPION BUILD</text></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+const PORTRAIT_SVG = makePortraitSVG();
+const BUILD_SVG = makeBuildSVG();
+
+/* Демо-данные */
+const DEFAULT_CHAMPIONS = [
+  {id:1,name:"Арманз",el:"Magic",frac:"High Elves",role:"Support",emoji:"🔮",
+   desc:"Контроль и дебаффы. Саппорт для Арены и Гидры.",
+   base:{HP:15000,ATK:800,DEF:1100,SPD:100,ACC:0,RES:30,CDMG:50},
+   skills:[{name:"A1: Flame Wave",mult:"2.0 ATK",desc:"Атакует одного врага."},
+           {name:"A2: Hex",mult:"3.5 ATK",desc:"Атакует всех. Decrease ATK + Hex."}]},
+  {id:2,name:"Пелопс",el:"Force",frac:"Banner Lords",role:"HP",emoji:"🛡️",
+   desc:"Танк с щитами.",
+   base:{HP:22000,ATK:900,DEF:1200,SPD:95,ACC:0,RES:40,CDMG:50},
+   skills:[{name:"A1: Shield Bash",mult:"0.12 HP",desc:"Атака + Stun."},
+           {name:"A2: Rally",mult:"0.20 HP",desc:"Shield + Increase DEF."}]},
+  {id:3,name:"Юкимаса",el:"Spirit",frac:"Shadowkin",role:"Attack",emoji:"⚔️",
+   desc:"Нюкер-дуэлянт.",
+   base:{HP:13000,ATK:1500,DEF:900,SPD:105,ACC:20,RES:20,CDMG:60},
+   skills:[{name:"A1: Shadow Cut",mult:"2.2 ATK",desc:"Крит по Decrease DEF."},
+           {name:"A2: Void Strike",mult:"4.0 ATK",desc:"Игнор 50% DEF."}]},
+  {id:4,name:"Шаманка",el:"Magic",frac:"Orcs",role:"Support",emoji:"✨",
+   desc:"Хилер.",
+   base:{HP:14000,ATK:850,DEF:1000,SPD:98,ACC:10,RES:30,CDMG:50},
+   skills:[{name:"A1: Hex Bolt",mult:"1.8 ATK",desc:"Weakness."},
+           {name:"A2: Life Bloom",mult:"—",desc:"Heal 20% + снимает дебафф."}]},
+  {id:5,name:"Каэль",el:"Magic",frac:"Dark Elves",role:"Attack",emoji:"🧪",
+   desc:"Нюкер с ядом.", usePlaceholder:true,
+   buildUrl:BUILD_SVG, buildDesc:"Speed + HP. Savage + Crit Damage.",
+   base:{HP:13500,ATK:1300,DEF:950,SPD:98,ACC:30,RES:20,CDMG:60},
+   skills:[{name:"A1: Acid Rain",mult:"2.0 ATK",desc:"Poison."},
+           {name:"A2: Poisons",mult:"1.6 ATK",desc:"Массовый Poison."}]},
+];
+
+const GUIDES = [
+  {id:1,title:"Разбор механик: с чего начать",cat:"Все",desc:"Вводный обзор.",champs:[]},
+  {id:2,title:"КБ: команда на 2 ключа",cat:"КБ",desc:"Роли, скорости.",champs:[]},
+  {id:3,title:"Гидра: базовый гайд",cat:"Гидра",desc:"Стихии голов.",champs:[]},
+  {id:4,title:"Путь новичка",cat:"Новичкам",desc:"Первые 7 дней.",champs:[]},
+];
+
+const TOOLS = [
+  {id:"crit",emoji:"💥",name:"Калькулятор крит. урона",status:"встроен",cls:"new",open:"openCrit"},
+  {id:"shards",emoji:"🎲",name:"Учёт шардов",status:"встроен",cls:"new",open:"openShards"},
+  {id:"donate",emoji:"💳",name:"Калькулятор доната",status:"внешний",cls:"link",open:"openDonate"},
+  {id:"stub",emoji:"📊",name:"Другие инструменты",status:"скоро",cls:"",open:"openStub"}
+];
+
+/* Хранилище */
+const STORAGE_KEY = 'biblio_champions_v2';
+let CHAMPIONS = [];
+let dataSource = "loading";
+let gistError = "";
+
+function loadLocal(){
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if(raw){ const p = JSON.parse(raw); if(Array.isArray(p) && p.length) return p; }
+  } catch(e){}
+  return null;
+}
+function saveLocal(){
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(CHAMPIONS)); } catch(e){}
+}
+async function loadFromGist(){
+  try {
+    const res = await fetch(GIST_RAW_URL + "?t=" + Date.now(), {cache:"no-store"});
+    if(!res.ok) throw new Error("HTTP " + res.status);
+    const arr = await res.json();
+    if(!Array.isArray(arr) || !arr.length) throw new Error("Пустой ответ");
+    CHAMPIONS = arr; dataSource = "gist"; gistError = ""; saveLocal();
+    return true;
+  } catch(e){ gistError = String(e.message || e); return false; }
+}
+async function initData(){
+  if(await loadFromGist()) return;
+  const local = loadLocal();
+  if(local){ CHAMPIONS = local; dataSource = "local"; return; }
+  CHAMPIONS = JSON.parse(JSON.stringify(DEFAULT_CHAMPIONS)); dataSource = "default";
+}
+
+/* Хелперы */
+function esc(s){ return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+function elColor(el){ return EL_COLOR[el] || "#8a8a8a"; }
+function elRus(el){ return EL_RU[el] || el; }
+function roleRus(r){ return ROLE_RU[r] || r; }
+function fracRus(f){ return FACTIONS_RU[f] || f; }
+function getActiveFilterCount(){ return filters.elements.size + filters.roles.size + filters.factions.size; }
+function getUsedFactions(){ return [...new Set(CHAMPIONS.map(c=>c.frac))].sort(); }
+function showToast(msg){
+  const t = document.createElement("div"); t.className = "toast"; t.textContent = msg;
+  document.body.appendChild(t); setTimeout(()=>t.remove(), 2400);
+}
+function openLightboxFor(id){
+  const c = CHAMPIONS.find(x=>x.id===id); if(!c||!c.buildUrl) return;
+  document.getElementById("lightboxImg").src = c.buildUrl;
+  document.getElementById("lightbox").classList.remove("hidden");
+}
+function closeLightbox(){
+  document.getElementById("lightbox").classList.add("hidden");
+  document.getElementById("lightboxImg").src = "";
+}
+
+/* Навигация */
+let view="home", currentTab="champions", stack=[], searchQuery="", guideFilter="Все",
+    filters={elements:new Set(),roles:new Set(),factions:new Set()}, filterPanelOpen=false,
+    openAbilities=new Set(), buildOpen=false, adminEditing=null, adminSkills=[], adminIsNew=false;
+
+function goHome(){ view="home"; stack=[]; searchQuery=""; filterPanelOpen=false;
+  openAbilities.clear(); buildOpen=false; adminEditing=null; adminSkills=[]; render(); }
+function openTab(t){ view="tab"; currentTab=t; stack=[]; searchQuery=""; filterPanelOpen=false;
+  openAbilities.clear(); buildOpen=false; adminEditing=null; adminSkills=[]; render(); }
+function push(s){ stack.push(s); openAbilities.clear(); buildOpen=false; render(); }
+function back(){ stack.pop(); openAbilities.clear(); buildOpen=false; render(); }
+function toggleFilters(){ filterPanelOpen=!filterPanelOpen; render(); }
+function toggleFilter(t,v){ filters[t].has(v)?filters[t].delete(v):filters[t].add(v); render(); }
+function resetFilters(){ filters.elements.clear(); filters.roles.clear(); filters.factions.clear(); render(); }
+function toggleAbility(i){ openAbilities.has(i)?openAbilities.delete(i):openAbilities.add(i); render(); }
+function toggleBuild(){ buildOpen=!buildOpen; render(); }
+
+/* ============ АДМИН ============ */
+function openAdmin(){ if(!isAdmin()){ showToast("Нет доступа"); return; }
+  view="admin"; adminEditing=null; adminSkills=[]; render(); }
+function adminNewChampion(){
+  if(!isAdmin()) return;
+  adminEditing = {id:null,name:"",el:"Magic",frac:"High Elves",role:"Attack",
+    emoji:"🗡️",desc:"",portraitUrl:"",buildUrl:"",buildDesc:"",
+    base:{HP:10000,ATK:1000,DEF:1000,SPD:100,ACC:0,RES:20,CDMG:50}};
+  adminSkills = [{name:"",mult:"",desc:""}]; adminIsNew=true; render();
+}
+function adminEditChampion(id){
+  if(!isAdmin()) return;
+  const c = CHAMPIONS.find(x=>x.id===id); if(!c) return;
+  adminEditing = JSON.parse(JSON.stringify(c));
+  adminEditing.portraitUrl = adminEditing.portraitUrl || "";
+  adminEditing.buildUrl = adminEditing.buildUrl || "";
+  adminEditing.buildDesc = adminEditing.buildDesc || "";
+  adminSkills = (c.skills||[]).map(s=>({...s})); adminIsNew=false; render();
+}
+function adminCancel(){ adminEditing=null; adminSkills=[]; render(); }
+function adminAddSkill(){ adminSkills.push({name:"",mult:"",desc:""}); render(); }
+function adminRemoveSkill(i){ adminSkills.splice(i,1); render(); }
+
+async function adminSaveForm(){
+  if(!isAdmin()) return;
+  if(!adminEditing.name.trim()){ showToast("Введите имя"); return; }
+  adminEditing.skills = adminSkills.filter(s=>s.name.trim());
+
+  if(!apiConfigured()){
+    if(adminIsNew){
+      const maxId = CHAMPIONS.reduce((m,c)=>Math.max(m,c.id),0);
+      adminEditing.id = maxId+1; CHAMPIONS.push(adminEditing);
+    } else {
+      const idx = CHAMPIONS.findIndex(c=>c.id===adminEditing.id);
+      if(idx>=0) CHAMPIONS[idx] = adminEditing;
+    }
+    saveLocal();
+    const wasNew = adminIsNew;
+    adminEditing=null; adminSkills=[]; adminIsNew=false;
+    showToast((wasNew?"Добавлен":"Сохранено") + " локально (API не настроен)");
+    render();
+    return;
+  }
+
+  showToast("Сохраняю в Gist...");
+  const result = await saveToGist("upsert", {champion: adminEditing});
+
+  if(result.ok){
+    const wasNew = adminIsNew;
+    adminEditing=null; adminSkills=[]; adminIsNew=false;
+    showToast(wasNew ? "✅ Добавлен в Gist" : "✅ Сохранено в Gist");
+    render();
+  } else {
+    showToast("❌ " + result.error);
+  }
+}
+
+async function adminDeleteChampion(id){
+  if(!isAdmin() || !confirm("Удалить чемпиона? Это необратимо.")) return;
+
+  if(!apiConfigured()){
+    CHAMPIONS = CHAMPIONS.filter(c=>c.id!==id);
+    saveLocal(); showToast("Удалён локально"); render(); return;
+  }
+
+  showToast("Удаляю из Gist...");
+  const result = await saveToGist("delete", {id});
+  if(result.ok){ showToast("✅ Удалено из Gist"); render(); }
+  else showToast("❌ " + result.error);
+}
+
+async function adminResetDefaults(){
+  if(!isAdmin()) return;
+  const answer = prompt("⚠️ Это заменит ВСЕ данные. Введите слово СБРОС для подтверждения:");
+  if(answer !== "СБРОС"){ showToast("Отменено"); return; }
+
+  if(!apiConfigured()){
+    CHAMPIONS = JSON.parse(JSON.stringify(DEFAULT_CHAMPIONS));
+    dataSource = "default"; saveLocal();
+    adminEditing=null; adminSkills=[];
+    showToast("Сброшено локально"); render(); return;
+  }
+
+  showToast("Сбрасываю в Gist...");
+  const result = await saveToGist("replace", {champions: DEFAULT_CHAMPIONS});
+  if(result.ok){
+    adminEditing=null; adminSkills=[];
+    showToast("✅ Сброшено в Gist"); render();
+  } else showToast("❌ " + result.error);
+}
+
+async function adminRefreshFromGist(){
+  if(!isAdmin()) return;
+  showToast("Обновляю...");
+  if(await loadFromGist()) showToast("Данные из Gist загружены");
+  else showToast("Ошибка: " + gistError);
+  render();
+}
+
+function adminExportJSON(){
+  if(!isAdmin()) return;
+  const blob = new Blob([JSON.stringify(CHAMPIONS, null, 2)], {type:"application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a"); a.href = url; a.download = "champions.json"; a.click();
+  URL.revokeObjectURL(url); showToast("Скачано");
+}
+
+function adminImportJSON(){
+  if(!isAdmin()) return;
+  const input = document.createElement("input");
+  input.type = "file"; input.accept = ".json";
+  input.onchange = async e => {
+    const f = e.target.files[0]; if(!f) return;
+    try {
+      const arr = JSON.parse(await f.text());
+      if(!Array.isArray(arr)) throw new Error("Ожидался массив");
+      if(apiConfigured()){
+        const result = await saveToGist("replace", {champions: arr});
+        if(!result.ok) throw new Error(result.error);
+        showToast(`Импортировано в Gist: ${arr.length}`);
+      } else {
+        CHAMPIONS = arr; dataSource = "imported"; saveLocal();
+        showToast(`Импортировано локально: ${arr.length}`);
+      }
+      render();
+    } catch(err){ showToast("Ошибка: " + err.message); }
+  };
+  input.click();
+}
+
+/* ============ ФИЛЬТРАЦИЯ ============ */
+function getFilteredChampions(){
+  const q = searchQuery.toLowerCase().trim();
+  return CHAMPIONS.filter(c=>{
+    if(q && !c.name.toLowerCase().includes(q)) return false;
+    if(filters.elements.size && !filters.elements.has(c.el)) return false;
+    if(filters.roles.size && !filters.roles.has(c.role)) return false;
+    if(filters.factions.size && !filters.factions.has(c.frac)) return false;
+    return true;
+  });
+}
+
+/* ============ РЕНДЕР ============ */
+const TAB_TITLES = {champions:"Чемпионы",guides:"Гайды",tools:"Инструменты",more:"Ещё"};
+function render(){
+  const main = document.getElementById("main");
+  const tabbar = document.getElementById("tabbar");
+  const homeBtn = document.getElementById("homeBtn");
+  const searchRow = document.getElementById("searchRow");
+  const filterBadge = document.getElementById("filterBadge");
+  const filterBtn = document.getElementById("filterBtn");
+  const title = document.getElementById("title");
+
+  if(view === "admin" && !isAdmin()){ view="home"; adminEditing=null; adminSkills=[]; }
+
+  if(view === "home"){
+    title.textContent = "Библиотека Raid";
+    homeBtn.classList.add("hidden"); searchRow.classList.add("hidden"); tabbar.classList.add("hidden");
+    main.innerHTML = renderHome(); return;
+  }
+  if(view === "admin"){
+    title.textContent = "Админ-панель";
+    homeBtn.classList.remove("hidden"); searchRow.classList.add("hidden"); tabbar.classList.add("hidden");
+    main.innerHTML = adminEditing ? renderAdminForm() : renderAdminList(); return;
+  }
+
+  title.textContent = TAB_TITLES[currentTab];
+  homeBtn.classList.remove("hidden"); tabbar.classList.remove("hidden");
+  tabbar.querySelectorAll("button").forEach(b=>b.classList.toggle("active", b.dataset.tab === currentTab));
+
+  const showSearch = currentTab === "champions" && stack.length === 0;
+  searchRow.classList.toggle("hidden", !showSearch);
+  if(showSearch){
+    const count = getActiveFilterCount();
+    filterBadge.textContent = count;
+    filterBadge.classList.toggle("hidden", count === 0);
+    filterBtn.classList.toggle("active", filterPanelOpen);
+  }
+  const screen = stack.length ? stack[stack.length-1] : {type: currentTab};
+  let nav = stack.length ? `<button class="back" onclick="back()">‹ Назад</button>`
+                         : `<button class="back" onclick="goHome()">‹ В главное меню</button>`;
+
+  let html = "";
+  if(screen.type === "champions")      html = renderChampionList();
+  else if(screen.type === "champion")  html = nav + renderChampionCard(screen.id);
+  else if(screen.type === "guides")    html = renderGuideList();
+  else if(screen.type === "guide")     html = nav + renderGuideDetail(screen.id);
+  else if(screen.type === "tools")     html = renderTools();
+  else if(screen.type === "crit")      html = nav + renderCrit();
+  else if(screen.type === "shards")    html = nav + renderShards();
+  else if(screen.type === "stub")      html = nav + `<div class="card" style="cursor:default"><h3>Скоро</h3><p>В разработке.</p></div>`;
+  else if(screen.type === "more")      html = renderMore();
+  main.innerHTML = html;
+}
+
+function renderHome(){
+  if(dataSource === "loading") return `<div class="loading">Загружаю данные...</div>`;
+  const tiles = [
+    {tab:"champions", ico:"🗡️", title:"Чемпионы",   desc:"Статы, скиллы, гайды"},
+    {tab:"guides",    ico:"📖", title:"Гайды",      desc:"Механики, КБ, Гидра, ВФ"},
+    {tab:"tools",     ico:"🧮", title:"Инструменты", desc:"Калькуляторы и учёт"},
+    {tab:"more",      ico:"⚙️", title:"Ещё",        desc:"Чат, кланы, услуги"}
+  ];
+  return `
+    <div class="home-hero">
+      <h2 class="brand"><span class="biblio">Biblio</span> <span class="hub">Hub</span></h2>
+      <p>Гайды, чемпионы и инструменты в одном приложении.</p>
+    </div>
+    <div class="home-grid">
+      ${tiles.map(t=>`<div class="home-tile" onclick="openTab('${t.tab}')">
+        <div class="ht-ico">${t.ico}</div><div class="ht-title">${t.title}</div>
+        <div class="ht-desc">${t.desc}</div></div>`).join("")}
+    </div>
+    <a class="donate-line" href="${LINKS.praice}" target="_blank" rel="noopener">
+      <span class="ico">💎</span>
+      <span class="txt"><strong>Донат и услуги</strong>Бусты, сборки, кланы — прайс</span>
+      <span class="arr">›</span>
+    </a>
+    ${isAdmin() ? `
+      <div class="admin-link" onclick="openAdmin()">⚙️ Админ-панель</div>
+      <a class="admin-bot-link" href="https://t.me/${BOT_USERNAME}" target="_blank" rel="noopener">🤖 Открыть бота для добавления</a>
+    ` : ``}
+  `;
+}
+
+function renderAdminList(){
+  const tg = getTelegramUserId();
+  const sess = (()=>{ try{ return sessionStorage.getItem(ADMIN_SESSION_KEY)==="1"; }catch(e){ return false; } })();
+  const method = tg && ADMIN_IDS.includes(tg) ? "Telegram ID" : (sess ? "PIN-код" : "—");
+  const labels = {gist:"Gist (общий)",local:"Локально",default:"Стандартные",imported:"Импорт",loading:"Загрузка"};
+  const srcLabel = labels[dataSource] || dataSource;
+  const srcClass = dataSource === "gist" ? "gist" : "";
+  const apiStatus = apiConfigured()
+    ? `<span class="source api">API: подключён</span>`
+    : `<span class="source">API: не настроен</span>`;
+
+  return `
+    <div class="admin-identity">
+      <span class="badge">АДМИН</span>
+      <span>Доступ: ${method}</span>
+      ${tg ? `<span>· ID: <span class="id">${tg}</span></span>` : `<span>· вне Telegram</span>`}
+      <span class="source ${srcClass}">Источник: ${srcLabel}</span>
+      ${apiStatus}
+    </div>
+    ${!apiConfigured() ? `<div class="note danger">API не настроен. Сохранения идут только в localStorage — невидимы пользователям. Заполните <code>BOT_API_URL</code> в index.html.</div>` : ""}
+    ${gistError ? `<div class="note">Gist: ${esc(gistError)}. Локальная копия.</div>` : ""}
+    <div class="sync-grid">
+      <button class="admin-btn" onclick="adminRefreshFromGist()">↻ Обновить из Gist</button>
+      <button class="admin-btn" onclick="adminExportJSON()">📤 Экспорт JSON</button>
+      <button class="admin-btn" onclick="adminImportJSON()">📥 Импорт JSON</button>
+      <a class="admin-btn" href="https://t.me/${BOT_USERNAME}" target="_blank" rel="noopener" style="text-decoration:none;text-align:center">🤖 Открыть бота</a>
+    </div>
+    <div class="admin-title">Чемпионы (${CHAMPIONS.length})</div>
+    <button class="btn" onclick="adminNewChampion()">+ Добавить чемпиона</button>
+    <div style="margin-top:12px"></div>
+    ${CHAMPIONS.length === 0
+      ? `<p style="color:var(--muted);text-align:center;padding:30px 0;font-size:13px">Список пуст.</p>`
+      : CHAMPIONS.map(c => `
+        <div class="admin-card">
+          <div class="avatar">${c.emoji ? esc(c.emoji) : "❓"}</div>
+          <div class="info"><div class="n">${esc(c.name)}${c.buildUrl ? '<span class="admin-badge">🏗️</span>' : ''}</div>
+            <div class="s">${elRus(c.el)} · ${fracRus(c.frac)} · ${roleRus(c.role)}</div></div>
+          <div class="actions">
+            <button class="admin-btn" onclick="adminEditChampion(${c.id})">✏️</button>
+            <button class="admin-btn danger" onclick="adminDeleteChampion(${c.id})">🗑</button>
+          </div>
+        </div>`).join("")
+    }
+    <div style="margin-top:20px;display:flex;flex-direction:column;gap:8px">
+      <button class="btn secondary" onclick="adminResetDefaults()">↺ Сбросить к стандартным</button>
+      <button class="btn secondary" onclick="adminLogout()">🚪 Выйти из админки</button>
+    </div>
+  `;
+}
+
+function renderAdminForm(){
+  const e = adminEditing;
+  const els = ["Magic","Force","Spirit","Void"];
+  const roles = ["Attack","Defense","HP","Support"];
+  const factions = getUsedFactions();
+  if(!factions.includes(e.frac)) factions.push(e.frac);
+  factions.sort();
+  const saveLabel = apiConfigured() ? "💾 Сохранить в Gist" : "💾 Сохранить локально";
+
+  return `
+    <button class="back" onclick="adminCancel()">‹ Отмена</button>
+    <h2 style="font-size:16px;margin:0 0 14px">${adminIsNew ? "Новый" : "Редактирование: " + esc(e.name)}</h2>
+    ${!apiConfigured() ? `<div class="note danger">API не настроен — сохранение будет только локальным.</div>` : ""}
+    <div class="admin-form">
+      <div class="field"><label>Имя</label><input value="${esc(e.name)}" oninput="adminEditing.name = this.value"></div>
+      <div class="row2">
+        <div class="field"><label>Стихия</label><select onchange="adminEditing.el = this.value">
+          ${els.map(x=>`<option value="${x}" ${e.el===x?'selected':''}>${elRus(x)}</option>`).join("")}
+        </select></div>
+        <div class="field"><label>Роль</label><select onchange="adminEditing.role = this.value">
+          ${roles.map(x=>`<option value="${x}" ${e.role===x?'selected':''}>${roleRus(x)}</option>`).join("")}
+        </select></div>
+      </div>
+      <div class="field"><label>Фракция</label><select onchange="adminEditing.frac = this.value">
+        ${factions.map(x=>`<option value="${x}" ${e.frac===x?'selected':''}>${fracRus(x)}</option>`).join("")}
+      </select></div>
+      <div class="field"><label>Эмодзи</label><input value="${esc(e.emoji||'')}" oninput="adminEditing.emoji = this.value" maxlength="4"></div>
+      <div class="field"><label>URL портрета</label><input value="${esc(e.portraitUrl||'')}" oninput="adminEditing.portraitUrl = this.value" placeholder="https://..."></div>
+      <div class="field"><label>Краткое описание</label><textarea oninput="adminEditing.desc = this.value">${esc(e.desc||'')}</textarea></div>
+      <div class="section-title">Базовые статы</div>
+      <div class="stats-grid">
+        ${['HP','ATK','DEF','SPD','ACC','RES','CDMG'].map(k=>`
+          <div class="field"><label>${k}</label>
+            <input type="number" value="${e.base[k]!=null?e.base[k]:0}" oninput="adminEditing.base.${k} = +this.value || 0"></div>
+        `).join("")}
+      </div>
+      <div class="section-title">Способности (${adminSkills.length})</div>
+      ${adminSkills.map((s,i)=>`
+        <div class="skill-editor">
+          <div class="skill-editor-head"><span>Способность ${i+1}</span>
+            <button class="admin-btn danger" onclick="adminRemoveSkill(${i})">Удалить</button></div>
+          <div class="field"><label>Название</label><input value="${esc(s.name||'')}" oninput="adminSkills[${i}].name = this.value"></div>
+          <div class="field"><label>Множитель</label><input value="${esc(s.mult||'')}" oninput="adminSkills[${i}].mult = this.value"></div>
+          <div class="field"><label>Описание</label><textarea oninput="adminSkills[${i}].desc = this.value">${esc(s.desc||'')}</textarea></div>
+        </div>
+      `).join("")}
+      <button class="btn secondary" onclick="adminAddSkill()">+ Добавить способность</button>
+      <div class="section-title">Сборка</div>
+      <div class="field"><label>URL изображения сборки</label>
+        <input value="${esc(e.buildUrl||'')}" oninput="adminEditing.buildUrl = this.value; adminRefreshBuildPreview()" placeholder="https://..."></div>
+      ${e.buildUrl ? `<div class="build-preview" id="buildPreview"><img src="${esc(e.buildUrl)}" alt="build"></div>` : `<div id="buildPreview"></div>`}
+      <div class="field" style="margin-top:10px"><label>Описание сборки</label>
+        <textarea oninput="adminEditing.buildDesc = this.value">${esc(e.buildDesc||'')}</textarea></div>
+      <button class="btn" onclick="adminSaveForm()" style="margin-top:16px">${saveLabel}</button>
+    </div>
+  `;
+}
+function adminRefreshBuildPreview(){
+  const w = document.getElementById("buildPreview"); if(!w) return;
+  if(adminEditing.buildUrl){ w.className="build-preview"; w.innerHTML = `<img src="${esc(adminEditing.buildUrl)}" alt="build">`; }
+  else { w.className=""; w.innerHTML=""; }
+}
+
+function renderFilterPanel(){
+  const els = ["Magic","Force","Spirit","Void"];
+  const roles = ["Attack","Defense","HP","Support"];
+  const factions = getUsedFactions();
+  return `<div class="filter-panel">
+    <div class="filter-group"><div class="filter-group-title">Стихия</div>
+      <div class="filter-chips">${els.map(el=>`<div class="filter-chip ${filters.elements.has(el)?'active':''}" onclick="toggleFilter('elements','${el}')"><span class="el-dot" style="background:${elColor(el)}"></span>${elRus(el)}</div>`).join("")}</div></div>
+    <div class="filter-group"><div class="filter-group-title">Роль</div>
+      <div class="filter-chips">${roles.map(r=>`<div class="filter-chip ${filters.roles.has(r)?'active':''}" onclick="toggleFilter('roles','${r}')">${roleRus(r)}</div>`).join("")}</div></div>
+    <div class="filter-group"><div class="filter-group-title">Фракция</div>
+      <div class="filter-chips">${factions.map(f=>`<div class="filter-chip ${filters.factions.has(f)?'active':''}" onclick="toggleFilter('factions','${f}')">${fracRus(f)}</div>`).join("")}</div></div>
+    ${getActiveFilterCount()>0?`<button class="btn secondary" onclick="resetFilters()" style="margin-top:10px">Сбросить (${getActiveFilterCount()})</button>`:""}
+  </div>`;
+}
+
+function renderChampionList(){
+  const list = getFilteredChampions();
+  const panel = filterPanelOpen ? renderFilterPanel() : "";
+  const count = `<div class="result-count">Найдено: ${list.length} из ${CHAMPIONS.length}</div>`;
+  if(!list.length) return panel + count + `<p style="color:var(--muted);text-align:center;padding:40px 0">Ничего не найдено</p>`;
+  return panel + count + list.map(c=>`
+    <div class="list-item" onclick="push({type:'champion',id:${c.id}})">
+      <div class="avatar">${c.emoji ? esc(c.emoji) : '❓'}</div>
+      <div><div class="name">${esc(c.name)}</div>
+        <div class="sub"><span class="el-dot" style="background:${elColor(c.el)}"></span>${elRus(c.el)} · ${fracRus(c.frac)} · ${roleRus(c.role)}</div></div>
+    </div>`).join("");
+}
+function onSearch(){ searchQuery = document.getElementById("search").value; render(); }
+
+function renderChampionCard(id){
+  const c = CHAMPIONS.find(x=>x.id===id); if(!c) return `<p>Не найден</p>`;
+  let portrait;
+  if(c.usePlaceholder) portrait = `<img src="${PORTRAIT_SVG}" alt="${esc(c.name)}">`;
+  else if(c.portraitUrl) portrait = `<img src="${esc(c.portraitUrl)}" alt="${esc(c.name)}">`;
+  else portrait = `<div class="champ-portrait-emoji">${c.emoji ? esc(c.emoji) : '❓'}</div>`;
+
+  const abilities = (c.skills||[]).map((s,i)=>{
+    const open = openAbilities.has(i);
+    return `<div class="ability ${open?'open':''}">
+      <div class="ability-head" onclick="toggleAbility(${i})">
+        <div class="ability-thumb">🖼️</div>
+        <div class="ability-title"><div class="ability-name">${esc(s.name)}</div>
+          <div class="ability-sub">${s.mult ? esc(s.mult) : "—"}</div></div>
+        <div class="ability-arrow">▾</div>
+      </div>
+      <div class="ability-body">${esc(s.desc) || "Описание скоро."}
+        ${s.mult ? `<div class="mult-row"><span>Множитель</span><span>${esc(s.mult)}</span></div>`:""}
+      </div>
+    </div>`;
+  }).join("");
+
+  let build;
+  if(c.buildUrl){
+    build = `<div class="build-accordion ${buildOpen?'open':''}">
+      <div class="build-accordion-head" onclick="toggleBuild()">
+        <div class="build-accordion-icon">🏗️</div>
+        <div class="build-accordion-title"><div class="build-accordion-name">Сборка</div>
+          <div class="build-accordion-sub">${buildOpen?'Нажмите, чтобы скрыть':'Нажмите, чтобы посмотреть'}</div></div>
+        <div class="build-accordion-arrow">▾</div>
+      </div>
+      <div class="build-accordion-body">
+        <div class="build-img-wrap" onclick="openLightboxFor(${c.id})"><img src="${esc(c.buildUrl)}" alt="build"></div>
+        ${c.buildDesc ? `<div class="build-accordion-caption">${esc(c.buildDesc)}</div>`:""}
+      </div></div>`;
+  } else {
+    build = `<div class="build-image" onclick="showToast('Сборка не добавлена')">
+      <div class="build-icon">🏗️</div><div class="build-text">Изображение сборки</div>
+      <div class="build-sub">Готовая сборка для ${esc(c.name)}</div></div>`;
+  }
+
+  return `
+    <div class="champ-header">
+      <div class="champ-portrait">${portrait}</div>
+      <div class="champ-info">
+        <h2 class="champ-name">${esc(c.name)}</h2>
+        <div class="champ-meta"><span class="el-dot" style="background:${elColor(c.el)}"></span>${elRus(c.el)} · ${fracRus(c.frac)} · ${roleRus(c.role)}</div>
+        ${c.desc ? `<div class="champ-desc">${esc(c.desc)}</div>`:""}
+      </div>
+    </div>
+    <div class="section-title">Способности</div>
+    ${abilities || `<p style="color:var(--muted);font-size:12px">Способности не добавлены</p>`}
+    <div class="section-title">Сборка</div>
+    ${build}
+    <button class="btn" onclick="openCritFor(${c.id})">💥 Рассчитать урон</button>
+  `;
+}
+
+function renderGuideList(){
+  const cats = ["Все","Новичкам","КБ","Гидра","Башня","ВФ","Данжи"];
+  const chips = cats.map(c=>`<div class="chip ${c===guideFilter?'active':''}" onclick="setGuideFilter('${c}')">${c}</div>`).join("");
+  const list = GUIDES.filter(g=>guideFilter==="Все"||g.cat===guideFilter);
+  return `<div class="chip-row">${chips}</div>` + list.map(g=>`
+    <div class="card" onclick="push({type:'guide',id:${g.id}})"><h3>${g.title}</h3><p>${g.desc}</p>
+    <div class="tags"><span class="tag">${g.cat}</span></div></div>`).join("");
+}
+function setGuideFilter(c){ guideFilter = c; render(); }
+function renderGuideDetail(id){
+  const g = GUIDES.find(x=>x.id===id);
+  return `<h1 style="font-size:18px">${g.title}</h1>
+    <div class="tags"><span class="tag">${g.cat}</span></div>
+    <p style="color:var(--muted);font-size:13px;line-height:1.5;margin-top:12px">${g.desc}</p>
+    <div class="note">Заглушка гайда.</div>`;
+}
+
+function renderTools(){
+  return `<div class="grid">${TOOLS.map(t=>`
+    <div class="tool" onclick="${t.open}()"><div class="ico">${t.emoji}</div>
+    <div class="name">${t.name}</div><div class="status ${t.cls}">${t.status}</div></div>`).join("")}</div>`;
+}
+function openCrit(){ stack.push({type:"crit"}); render(); }
+function openShards(){ stack.push({type:"shards"}); render(); }
+function openStub(){ stack.push({type:"stub"}); render(); }
+function openDonate(){ window.open(LINKS.praice, "_blank"); }
+
+let critState = {champId:"",atk:"",mult:"",cdmg:"",def:"",ignore:""};
+function openCritFor(champId){
+  const c = CHAMPIONS.find(x=>x.id===champId);
+  critState = {champId, atk:c.base.ATK, mult:"2.0", cdmg:c.base.CDMG, def:"0", ignore:"0"};
+  view="tab"; currentTab="tools"; stack=[{type:"crit"}]; render();
+}
+function renderCrit(){
+  const opts = CHAMPIONS.map(c=>`<option value="${c.id}" ${critState.champId==c.id?'selected':''}>${esc(c.name)}</option>`).join("");
+  return `
+    <h1 style="font-size:18px;margin:0 0 12px">💥 Калькулятор крит. урона</h1>
+    <div class="field"><label>Чемпион</label><select id="f_champ" onchange="critUpdate()"><option value="">—</option>${opts}</select></div>
+    <div class="field"><label>ATK</label><input id="f_atk" type="number" value="${critState.atk}" oninput="critUpdate()"></div>
+    <div class="field"><label>Множитель</label><input id="f_mult" type="number" step="0.1" value="${critState.mult}" oninput="critUpdate()"></div>
+    <div class="field"><label>CDMG %</label><input id="f_cdmg" type="number" value="${critState.cdmg}" oninput="critUpdate()"></div>
+    <div class="field"><label>DEF врага</label><input id="f_def" type="number" value="${critState.def}" oninput="critUpdate()"></div>
+    <div class="field"><label>Игнор DEF %</label><input id="f_ign" type="number" value="${critState.ignore}" oninput="critUpdate()"></div>
+    <div id="critResult"></div>
+    <div class="note">Демонстрационная формула.</div>`;
+}
+function critUpdate(){
+  critState = {
+    champId: document.getElementById("f_champ").value,
+    atk: +document.getElementById("f_atk").value || 0,
+    mult: +document.getElementById("f_mult").value || 0,
+    cdmg: +document.getElementById("f_cdmg").value || 0,
+    def: +document.getElementById("f_def").value || 0,
+    ignore: +document.getElementById("f_ign").value || 0
+  };
+  const effDef = Math.max(0, critState.def * (1 - critState.ignore/100));
+  const mit = 1000 / (1000 + effDef);
+  const raw = critState.atk * critState.mult;
+  const dmg = raw * (1 + critState.cdmg/100) * mit;
+  const el = document.getElementById("critResult");
+  if(el) el.innerHTML = `<div class="result"><div class="big">≈ ${Math.round(dmg).toLocaleString("ru-RU")}</div>
+    <div class="row"><span>Сырой</span><span>${Math.round(raw)}</span></div>
+    <div class="row"><span>Митигация</span><span>×${mit.toFixed(2)}</span></div></div>`;
+}
+let shardState = {type:"Ancient", count:0};
+function renderShards(){
+  return `<h1 style="font-size:18px">🎲 Учёт шардов</h1>
+    <div class="field"><label>Тип</label><select id="s_type" onchange="shardUpdate()">
+      ${["Ancient","Void","Sacred","Primal"].map(t=>`<option ${shardState.type===t?'selected':''}>${t}</option>`).join("")}
+    </select></div>
+    <div class="card" style="cursor:default;text-align:center">
+      <div style="font-size:36px;font-weight:700;color:var(--accent)">${shardState.count}</div>
+      <div style="color:var(--muted);font-size:12px">призывов без легендарного</div>
+    </div>
+    <button class="btn" onclick="shardState.count++;render()">+1 призыв</button>
+    <button class="btn secondary" onclick="shardState.count=0;render()">Сбросить</button>`;
+}
+function shardUpdate(){ shardState.type = document.getElementById("s_type").value; render(); }
+
+function renderMore(){
+  const items = [
+    {name:"💎 Донат и услуги", sub:"Прайс", href:LINKS.praice, accent:true},
+    {name:"Сообщество (чат)", sub:"@raidShadowLegend", href:LINKS.chat},
+    {name:"Правила чата и библиотеки", sub:"telegra.ph", href:LINKS.rules},
+    {name:"Кланы → Набор", sub:"@raidSL_clan", href:LINKS.clansJoin},
+    {name:"Кланы → Поиск", sub:"@toooyaaa_s_clans", href:LINKS.clansSearch},
+    {name:"Канал библиотеки", sub:"@toooyaaa_s_channel", href:LINKS.channel},
+    {name:"О приложении", sub:"v3.0 · Gist API sync"}
+  ];
+  return items.map(i=>i.href
+    ? `<a class="list-item" href="${i.href}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit;${i.accent?'border-color:rgba(78,161,255,.35)':''}"><div><div class="name">${i.name}</div><div class="sub">${i.sub}</div></div><span style="margin-left:auto;color:var(--muted);font-size:14px">›</span></a>`
+    : `<div class="list-item" style="cursor:default"><div><div class="name">${i.name}</div><div class="sub">${i.sub}</div></div></div>`
+  ).join("");
+}
+
+/* СТАРТ */
+async function initApp(){
+  if(window.Telegram && Telegram.WebApp){ Telegram.WebApp.ready(); Telegram.WebApp.expand(); }
+  document.getElementById("main").innerHTML = '<div class="loading">Загружаю данные...</div>';
+  await initData(); render();
+}
+initApp();
+</script>
+</body>
+</html>

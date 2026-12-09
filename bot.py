@@ -33,6 +33,8 @@ from aiogram.types import (
     WebAppInfo,
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from PIL import Image
+import io
 
 # ---------- КОНФИГ ----------
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -399,6 +401,44 @@ _IMAGE_SIGNATURES = (
     (b"GIF89a", "gif", "image/gif"),
 )
 
+def adjust_image_for_telegram(image_bytes: bytes) -> bytes:
+    """Добавляет поля, если картинка не проходит по пропорциям Telegram."""
+    with Image.open(io.BytesIO(image_bytes)) as img:
+        original_w, original_h = img.size
+        target_w, target_h = original_w, original_h
+
+        # 1. Проверка соотношения сторон (максимум 20:1)
+        max_dim = max(original_w, original_h)
+        min_dim = min(original_w, original_h)
+        if max_dim / min_dim > 20:
+            if original_w > original_h:
+                target_h = int(original_w / 20)
+            else:
+                target_w = int(original_h / 20)
+
+        # 2. Проверка суммы сторон (максимум 10000)
+        while (target_w + target_h) > 10000:
+            if target_w <= target_h:
+                target_w += 1
+            else:
+                target_h += 1
+
+        # Если всё в порядке, возвращаем как есть
+        if target_w == original_w and target_h == original_h:
+            return image_bytes
+
+        # Создаём новое изображение с нужными полями
+        img_mode = img.mode
+        new_img = Image.new(img_mode, (target_w, target_h), (255, 255, 255))
+        
+        # Вставляем оригинал по центру
+        paste_x = (target_w - original_w) // 2
+        paste_y = (target_h - original_h) // 2
+        new_img.paste(img, (paste_x, paste_y))
+
+        output = io.BytesIO()
+        new_img.save(output, format="PNG")
+        return output.getvalue()
 
 def guess_image_type(data: bytes) -> tuple[str, str]:
     """Определяет расширение и MIME по сигнатуре (без imghdr, удалённого в 3.13)."""

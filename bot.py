@@ -1673,7 +1673,7 @@ async def handle_api_upload(request: web.Request):
         data = file_field.file.read()
         if not data:
             return json_err(request, "empty file")
-        
+        data = adjust_image_for_telegram(data) 
         # Отправляем картинку админу, чтобы получить file_id
         msg = await _bot_instance.send_photo(
             chat_id=ADMIN_ID,

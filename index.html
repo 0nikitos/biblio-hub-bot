@@ -1389,10 +1389,26 @@ function renderMore(){
 
 /* СТАРТ */
 async function initApp(){
-  if(window.Telegram && Telegram.WebApp){ Telegram.WebApp.ready(); Telegram.WebApp.expand(); }
-  document.getElementById("main").innerHTML = '<div class="loading">Загружаю данные...</div>';
-  loadShards();
-  await initData(); render();
+  try {
+    if(window.Telegram && Telegram.WebApp){ 
+      Telegram.WebApp.ready(); 
+      Telegram.WebApp.expand(); 
+    }
+    document.getElementById("main").innerHTML = '<div class="loading">Загружаю данные...</div>';
+    loadShards();
+    await initData(); 
+    render();
+  } catch(e) {
+    console.error("Критическая ошибка:", e);
+    document.getElementById("main").innerHTML = `
+      <div class="note danger" style="margin:20px">
+        <b>Ошибка загрузки</b><br>
+        ${e.message}<br><br>
+        Попробуйте перезагрузить приложение.
+      </div>
+      <button class="btn" onclick="location.reload()" style="margin:20px; width:calc(100% - 40px)">Обновить</button>
+    `;
+  }
 }
 initApp();
 </script>

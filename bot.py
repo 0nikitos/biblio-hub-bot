@@ -1,6 +1,6 @@
-﻿"""Biblio Bot — Telegram-бот и HTTP-API для Mini App «Biblio Hub».
+"""Biblio Bot — Telegram-бот и HTTP-API для Mini App «Biblio Hub».
 
-Хранилище: GitHub Gist (champions.json и admins.json).
+Хранилище: GitHub Gist (champions.json, guides.json, admins.json).
 Транспорт: long polling (aiogram) + aiohttp на том же event loop.
 
 Переменные окружения — см. .env.example и README.md.
@@ -44,6 +44,7 @@ PORT = int(os.getenv("PORT", "8080") or 8080)
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
 
 GIST_FILENAME = "champions.json"
+GUIDES_FILENAME = "guides.json"
 ADMINS_FILENAME = "admins.json"
 GIST_API = f"https://api.github.com/gists/{GIST_ID}"
 GH_HEADERS = {
@@ -273,6 +274,27 @@ async def gist_write(champions: list) -> None:
         response = await client.patch(GIST_API, headers=GH_HEADERS, json=body)
         response.raise_for_status()
 
+async def gist_guides_read() -> list:
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.get(GIST_API, headers=GH_HEADERS)
+        response.raise_for_status()
+        files = response.json().get("files") or {}
+        content = (files.get(GUIDES_FILENAME) or {}).get("content") or "[]"
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        log.error("Gist содержит невалидный JSON в guides.json")
+        return []
+    return data if isinstance(data, list) else []
+
+
+async def gist_guides_write(guides: list) -> None:
+    payload = json.dumps(guides, ensure_ascii=False, indent=2)
+    body = {"files": {GUIDES_FILENAME: {"content": payload}}}
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.patch(GIST_API, headers=GH_HEADERS, json=body)
+        response.raise_for_status()
+
 
 async def gist_admins_read() -> set[int]:
     """Читает дополнительные ID администраторов; главный ADMIN_ID всегда включён."""
@@ -460,8 +482,7 @@ async def accept_incoming_image(message: Message, reply_markup=None) -> str:
 async def load_image(file_id: str) -> tuple[bytes, str]:
     """Достаёт картинку из Telegram по file_id (с кэшем в памяти).
 
-    Внешний хостинг не используется: catbox.moe блокирует загрузки
-    с дата-центровых IP, поэтому файлы живут в Telegram.
+    Внешний хостинг не используется: файлы живут в Telegram.
     """
     cached = _image_cache.get(file_id)
     if cached is not None:
@@ -1512,6 +1533,120 @@ async def handle_api_champions(request: web.Request):
     return response
 
 
+async def handle_api_guides(request: web.Request):
+    if not _origin_allowed(request.headers.get("Origin", "")):
+        return json_err(request, "origin not allowed", 403)
+    if request.method == "OPTIONS":
+        return preflight(request)
+    if request.method != "GET":
+        return json_err(request, "method not allowed", 405)
+    try:
+        guides = await gist_guides_read()
+    except Exception:  # noqa: BLE001
+        log.exception("Не удалось прочитать Gist")
+        return json_err(request, "storage unavailable", 502)
+    response = json_ok(request, {"guides": guides})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def handle_api_save_guide(request: web.Request):
+    if not _origin_allowed(request.headers.get("Origin", "")):
+        return json_err(request, "origin not allowed", 403)
+    if request.method == "OPTIONS":
+        return preflight(request)
+    if request.method != "POST":
+        return json_err(request, "method not allowed", 405)
+    if rate_limited(request):
+        return json_err(request, "too many requests", 429)
+
+    allowed, _ = await authorize(request, allow_pin=False)
+    if not allowed:
+        return json_err(request, "unauthorized", 403)
+
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err(request, "invalid json", 400)
+    if not isinstance(payload, dict):
+        return json_err(request, "invalid payload", 400)
+
+    action = payload.get("action")
+    created_id = None
+
+    try:
+        guides = await gist_guides_read()
+        
+        if action == "upsert":
+            guide = payload.get("guide")
+            if not isinstance(guide, dict) or not guide.get("title"):
+                return json_err(request, "title required")
+            
+            gid = guide.get("id")
+            idx = next((i for i, g in enumerate(guides) if g.get("id") == gid and gid), -1)
+            if idx >= 0:
+                guide["id"] = guides[idx]["id"]
+                guides[idx] = guide
+            else:
+                guide["id"] = max((g.get("id", 0) for g in guides), default=0) + 1
+                guides.append(guide)
+            created_id = guide["id"]
+
+        elif action == "delete":
+            try:
+                gid = int(payload.get("id"))
+            except (TypeError, ValueError):
+                return json_err(request, "id required")
+            guides = [g for g in guides if g.get("id") != gid]
+
+        else:
+            return json_err(request, "unknown action")
+
+        await gist_guides_write(guides)
+        return json_ok(request, {"guides": guides, "id": created_id})
+    except Exception:  # noqa: BLE001
+        log.exception("Ошибка сохранения гайда через API")
+        return json_err(request, "storage error", 500)
+
+async def handle_api_upload(request: web.Request):
+    """Загружает картинку для гайда. Отправляет её боту, получает file_id и возвращает обратно."""
+    if not _origin_allowed(request.headers.get("Origin", "")):
+        return json_err(request, "origin not allowed", 403)
+    if request.method == "OPTIONS":
+        return preflight(request)
+    if request.method != "POST":
+        return json_err(request, "method not allowed", 405)
+    if rate_limited(request):
+        return json_err(request, "too many requests", 429)
+
+    allowed, _ = await authorize(request, allow_pin=True)
+    if not allowed:
+        return json_err(request, "unauthorized", 403)
+
+    try:
+        # Принимаем multipart/form-data
+        post = await request.post()
+        file_field = post.get("file")
+        if not file_field:
+            return json_err(request, "no file")
+        
+        data = file_field.file.read()
+        if not data:
+            return json_err(request, "empty file")
+        
+        # Отправляем картинку админу, чтобы получить file_id
+        msg = await _bot_instance.send_photo(
+            chat_id=ADMIN_ID,
+            photo=BufferedInputFile(data, filename="guide_image.jpg"),
+            caption="📖 Картинка для гайда"
+        )
+        file_id = msg.photo[-1].file_id
+        return json_ok(request, {"file_id": file_id})
+    except Exception as e:
+        log.exception("Ошибка загрузки изображения для гайда")
+        return json_err(request, str(e), 500)
+
+
 async def handle_api_save(request: web.Request):
     if not _origin_allowed(request.headers.get("Origin", "")):
         return json_err(request, "origin not allowed", 403)
@@ -1639,6 +1774,9 @@ async def start_api_server():
     app = web.Application(client_max_size=1024 * 1024)
     app.router.add_route("*", "/api/auth", handle_api_auth)
     app.router.add_route("*", "/api/champions", handle_api_champions)
+    app.router.add_route("*", "/api/guides", handle_api_guides)
+    app.router.add_route("*", "/api/save_guide", handle_api_save_guide)
+    app.router.add_route("*", "/api/upload", handle_api_upload)
     app.router.add_route("*", "/api/image/{file_id}", handle_api_image)
     app.router.add_route("*", "/api/save", handle_api_save)
     app.router.add_route("*", "/api/health", handle_api_health)

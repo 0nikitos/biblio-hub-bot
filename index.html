@@ -1270,11 +1270,8 @@ function renderGuideDetail(id){
   const g = GUIDES.find(x=>x.id===id);
   if(!g) return `<p style="color:var(--muted)">Гайд не найден</p>`;
   
-  // Парсим теги [img:file_id] в картинки
   let formattedText = esc(g.text || "");
   formattedText = formattedText.replace(/\n/g, '<br>');
-  
-  // ВОТ ЭТА СТРОКА ИЗМЕНЕНА: теперь мы берем любой текст внутри [img:...]
   formattedText = formattedText.replace(/\[img:([^\]]+)\]/g, (match, fileId) => {
     const url = BOT_API_URL + "/api/image/" + fileId;
     return `<img src="${url}" style="max-width:100%; border-radius:8px; margin:10px 0; cursor:pointer;" onclick="openGuideImage('${url}')">`;

@@ -1,6 +1,6 @@
 """Biblio Bot — Telegram-бот и HTTP-API для Mini App «Biblio Hub».
 
-Хранилище: GitHub Gist (champions.json, guides.json, admins.json).
+Хранилище: GitHub Gist (champions.json и admins.json).
 Транспорт: long polling (aiogram) + aiohttp на том же event loop.
 
 Переменные окружения — см. .env.example и README.md.
@@ -33,8 +33,6 @@ from aiogram.types import (
     WebAppInfo,
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from PIL import Image
-import io
 
 # ---------- КОНФИГ ----------
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -46,7 +44,6 @@ PORT = int(os.getenv("PORT", "8080") or 8080)
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
 
 GIST_FILENAME = "champions.json"
-GUIDES_FILENAME = "guides.json"
 ADMINS_FILENAME = "admins.json"
 GIST_API = f"https://api.github.com/gists/{GIST_ID}"
 GH_HEADERS = {
@@ -64,13 +61,15 @@ MAX_SKILLS = 30
 TOKEN_TTL = 8 * 3600  # срок жизни админ-токена, сек
 
 FACTIONS = [
-    "High Elves", "Banner Lords", "Sacred Order", "Barbarians", "Ogryn Tribes",
-    "Lizardmen", "Skinwalkers", "Orcs", "Demonspawn", "Undead Hordes",
-    "Dark Elves", "Knight Revenant", "Shadowkin", "Dwarves",
+    "Баннереты", "Высшие эльфы", "Священный орден", "Варвары",
+    "Племена огринов", "Ящеролюды", "Оборотни", "Орки", "Демоны",
+    "Орды нежити", "Темные эльфы", "Отступники", "Дворфы",
+    "Воины сумрака", "Духи леса", "Аргониты",
 ]
-FACTIONS_RU = {
-    "High Elves": "Высшие эльфы",
+FACTIONS_RU = {faction: faction for faction in FACTIONS}
+LEGACY_FACTION_NAMES = {
     "Banner Lords": "Баннереты",
+    "High Elves": "Высшие эльфы",
     "Sacred Order": "Священный орден",
     "Barbarians": "Варвары",
     "Ogryn Tribes": "Племена огринов",
@@ -79,15 +78,16 @@ FACTIONS_RU = {
     "Orcs": "Орки",
     "Demonspawn": "Демоны",
     "Undead Hordes": "Орды нежити",
-    "Dark Elves": "Тёмные эльфы",
+    "Dark Elves": "Темные эльфы",
     "Knight Revenant": "Отступники",
-    "Shadowkin": "Воины Сумрака",
+    "Shadowkin": "Воины сумрака",
     "Dwarves": "Дворфы",
 }
+
 ELEMENTS = ["Magic", "Force", "Spirit", "Void"]
-ELEMENTS_RU = {"Magic": "Магия", "Force": "Сила", "Spirit": "Дух", "Void": "Темные"}
+ELEMENTS_RU = {"Magic": "Магия", "Force": "Сила", "Spirit": "Дух", "Void": "Пустота"}
 ROLES = ["Attack", "Defense", "HP", "Support"]
-BASE_STATS = ("HP", "ATK", "DEF","SPD","CRT","CDMG" ,"RES","ACC" )
+BASE_STATS = ("HP", "ATK", "DEF", "SPD", "ACC", "RES", "CDMG")
 
 PAGE_SIZE = 10
 
@@ -173,6 +173,7 @@ def sanitize_champion(raw) -> dict | None:
         element = ELEMENTS[0]
 
     faction = _as_text(raw.get("frac"), 64)
+    faction = LEGACY_FACTION_NAMES.get(faction, faction)
     if faction not in FACTIONS:
         faction = FACTIONS[0]
 
@@ -263,7 +264,7 @@ async def gist_read() -> list:
     except json.JSONDecodeError:
         log.error("Gist содержит невалидный JSON, считаю список пустым")
         return []
-    return data if isinstance(data, list) else []
+    return normalize_champions(data) if isinstance(data, list) else []
 
 
 async def gist_write(champions: list) -> None:
@@ -272,27 +273,6 @@ async def gist_write(champions: list) -> None:
     if size > MAX_GIST_BYTES:
         raise ValueError(f"Слишком большой объём данных: {size} байт (лимит {MAX_GIST_BYTES})")
     body = {"files": {GIST_FILENAME: {"content": payload}}}
-    async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.patch(GIST_API, headers=GH_HEADERS, json=body)
-        response.raise_for_status()
-
-async def gist_guides_read() -> list:
-    async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.get(GIST_API, headers=GH_HEADERS)
-        response.raise_for_status()
-        files = response.json().get("files") or {}
-        content = (files.get(GUIDES_FILENAME) or {}).get("content") or "[]"
-    try:
-        data = json.loads(content)
-    except json.JSONDecodeError:
-        log.error("Gist содержит невалидный JSON в guides.json")
-        return []
-    return data if isinstance(data, list) else []
-
-
-async def gist_guides_write(guides: list) -> None:
-    payload = json.dumps(guides, ensure_ascii=False, indent=2)
-    body = {"files": {GUIDES_FILENAME: {"content": payload}}}
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.patch(GIST_API, headers=GH_HEADERS, json=body)
         response.raise_for_status()
@@ -401,44 +381,6 @@ _IMAGE_SIGNATURES = (
     (b"GIF89a", "gif", "image/gif"),
 )
 
-def adjust_image_for_telegram(image_bytes: bytes) -> bytes:
-    """Добавляет поля, если картинка не проходит по пропорциям Telegram."""
-    with Image.open(io.BytesIO(image_bytes)) as img:
-        original_w, original_h = img.size
-        target_w, target_h = original_w, original_h
-
-        # 1. Проверка соотношения сторон (максимум 20:1)
-        max_dim = max(original_w, original_h)
-        min_dim = min(original_w, original_h)
-        if max_dim / min_dim > 20:
-            if original_w > original_h:
-                target_h = int(original_w / 20)
-            else:
-                target_w = int(original_h / 20)
-
-        # 2. Проверка суммы сторон (максимум 10000)
-        while (target_w + target_h) > 10000:
-            if target_w <= target_h:
-                target_w += 1
-            else:
-                target_h += 1
-
-        # Если всё в порядке, возвращаем как есть
-        if target_w == original_w and target_h == original_h:
-            return image_bytes
-
-        # Создаём новое изображение с нужными полями
-        img_mode = img.mode
-        new_img = Image.new(img_mode, (target_w, target_h), (255, 255, 255))
-        
-        # Вставляем оригинал по центру
-        paste_x = (target_w - original_w) // 2
-        paste_y = (target_h - original_h) // 2
-        new_img.paste(img, (paste_x, paste_y))
-
-        output = io.BytesIO()
-        new_img.save(output, format="PNG")
-        return output.getvalue()
 
 def guess_image_type(data: bytes) -> tuple[str, str]:
     """Определяет расширение и MIME по сигнатуре (без imghdr, удалённого в 3.13)."""
@@ -522,7 +464,8 @@ async def accept_incoming_image(message: Message, reply_markup=None) -> str:
 async def load_image(file_id: str) -> tuple[bytes, str]:
     """Достаёт картинку из Telegram по file_id (с кэшем в памяти).
 
-    Внешний хостинг не используется: файлы живут в Telegram.
+    Внешний хостинг не используется: catbox.moe блокирует загрузки
+    с дата-центровых IP, поэтому файлы живут в Telegram.
     """
     cached = _image_cache.get(file_id)
     if cached is not None:
@@ -1486,15 +1429,28 @@ def verify_init_data(init_data: str, bot_token: str, max_age: int = 86400) -> tu
         if not hmac.compare_digest(calculated, received_hash):
             return False, 0
 
-        auth_date = int(parsed.get("auth_date", "0") or 0)
-        if auth_date and (time.time() - auth_date) > max_age:
+        # auth_date обязателен: отсутствие даты не должно обходить проверку срока.
+        auth_date_raw = parsed.get("auth_date")
+        if not auth_date_raw:
+            return False, 0
+        auth_date = int(auth_date_raw)
+        now = int(time.time())
+
+        # Допускаем небольшой clock skew, но не дату из будущего.
+        if auth_date > now + 60:
+            log.warning("Отклонён initData с будущим auth_date=%s", auth_date)
+            return False, 0
+        if now - auth_date > max_age:
             log.warning("Отклонены устаревшие initData (auth_date=%s)", auth_date)
             return False, 0
 
         user = json.loads(parsed.get("user", "{}"))
         if not isinstance(user, dict):
             return False, 0
-        return True, int(user.get("id", 0) or 0)
+        user_id = int(user.get("id", 0) or 0)
+        if user_id <= 0:
+            return False, 0
+        return True, user_id
     except Exception:  # noqa: BLE001 — любая ошибка разбора = отказ
         return False, 0
 
@@ -1573,138 +1529,6 @@ async def handle_api_champions(request: web.Request):
     return response
 
 
-async def handle_api_guides(request: web.Request):
-    if not _origin_allowed(request.headers.get("Origin", "")):
-        return json_err(request, "origin not allowed", 403)
-    if request.method == "OPTIONS":
-        return preflight(request)
-    if request.method != "GET":
-        return json_err(request, "method not allowed", 405)
-    try:
-        guides = await gist_guides_read()
-    except Exception:  # noqa: BLE001
-        log.exception("Не удалось прочитать Gist")
-        return json_err(request, "storage unavailable", 502)
-    response = json_ok(request, {"guides": guides})
-    response.headers["Cache-Control"] = "no-store"
-    return response
-
-
-async def handle_api_save_guide(request: web.Request):
-    if not _origin_allowed(request.headers.get("Origin", "")):
-        return json_err(request, "origin not allowed", 403)
-    if request.method == "OPTIONS":
-        return preflight(request)
-    if request.method != "POST":
-        return json_err(request, "method not allowed", 405)
-    if rate_limited(request):
-        return json_err(request, "too many requests", 429)
-
-    allowed, _ = await authorize(request, allow_pin=False)
-    if not allowed:
-        return json_err(request, "unauthorized", 403)
-
-    try:
-        payload = await request.json()
-    except Exception:  # noqa: BLE001
-        return json_err(request, "invalid json", 400)
-    if not isinstance(payload, dict):
-        return json_err(request, "invalid payload", 400)
-
-    action = payload.get("action")
-    created_id = None
-
-    try:
-        guides = await gist_guides_read()
-        
-        if action == "upsert":
-            guide = payload.get("guide")
-            if not isinstance(guide, dict) or not guide.get("title"):
-                return json_err(request, "title required")
-            
-            gid = guide.get("id")
-            idx = next((i for i, g in enumerate(guides) if g.get("id") == gid and gid), -1)
-            if idx >= 0:
-                guide["id"] = guides[idx]["id"]
-                guides[idx] = guide
-            else:
-                guide["id"] = max((g.get("id", 0) for g in guides), default=0) + 1
-                guides.append(guide)
-            created_id = guide["id"]
-
-        elif action == "delete":
-            try:
-                gid = int(payload.get("id"))
-            except (TypeError, ValueError):
-                return json_err(request, "id required")
-            guides = [g for g in guides if g.get("id") != gid]
-
-        else:
-            return json_err(request, "unknown action")
-
-        await gist_guides_write(guides)
-        return json_ok(request, {"guides": guides, "id": created_id})
-    except Exception:  # noqa: BLE001
-        log.exception("Ошибка сохранения гайда через API")
-        return json_err(request, "storage error", 500)
-
-async def handle_api_upload(request: web.Request):
-    """Загружает картинку для гайда. Отправляет её боту, получает file_id и возвращает обратно."""
-    if not _origin_allowed(request.headers.get("Origin", "")):
-        return json_err(request, "origin not allowed", 403)
-    if request.method == "OPTIONS":
-        return preflight(request)
-    if request.method != "POST":
-        return json_err(request, "method not allowed", 405)
-    if rate_limited(request):
-        return json_err(request, "too many requests", 429)
-
-    allowed, _ = await authorize(request, allow_pin=True)
-    if not allowed:
-        return json_err(request, "unauthorized", 403)
-
-    try:
-        # Принимаем multipart/form-data
-        post = await request.post()
-        file_field = post.get("file")
-        if not file_field:
-            return json_err(request, "no file")
-        
-        data = file_field.file.read()
-        if not data:
-            return json_err(request, "empty file")
-        
-        # --- НАЧАЛО РЕШЕНИЯ 1 ---
-        file_id = None
-        try:
-            # 1. Пытаемся отправить как обычное фото
-            msg = await _bot_instance.send_photo(
-                chat_id=ADMIN_ID,
-                photo=BufferedInputFile(data, filename="guide_image.jpg"),
-                caption="Картинка для гайда"
-            )
-            file_id = msg.photo[-1].file_id
-        except Exception as e:
-            # 2. Если Telegram ругается на размеры (PHOTO_INVALID_DIMENSIONS), отправляем как документ
-            if "PHOTO_INVALID_DIMENSIONS" in str(e) or "Bad Request" in str(e):
-                log.warning("Фото не подошло по размерам, отправляю как документ.")
-                msg = await _bot_instance.send_document(
-                    chat_id=ADMIN_ID,
-                    document=BufferedInputFile(data, filename="guide_image.jpg"),
-                    caption="📖 Картинка для гайда (файлом)"
-                )
-                file_id = msg.document.file_id
-            else:
-                # Если это какая-то другая ошибка, пробрасываем её дальше
-                raise e
-        
-        return json_ok(request, {"file_id": file_id})
-     
-        
-    except Exception as e:
-        log.exception("Ошибка загрузки изображения для гайда")
-        return json_err(request, str(e), 500)
-
 async def handle_api_save(request: web.Request):
     if not _origin_allowed(request.headers.get("Origin", "")):
         return json_err(request, "origin not allowed", 403)
@@ -1765,9 +1589,23 @@ async def handle_api_save(request: web.Request):
                 return json_err(request, "array required")
             if len(incoming) > MAX_CHAMPIONS:
                 return json_err(request, f"too many champions (max {MAX_CHAMPIONS})", 413)
+            # Не заменяем рабочую базу частично очищенным импортом.
+            invalid_indexes = [
+                index + 1
+                for index, item in enumerate(incoming)
+                if sanitize_champion(item) is None
+            ]
+            if invalid_indexes:
+                preview = ", ".join(str(index) for index in invalid_indexes[:20])
+                suffix = "…" if len(invalid_indexes) > 20 else ""
+                return json_err(
+                    request,
+                    f"import contains invalid records at positions: {preview}{suffix}",
+                    400,
+                )
             clean = normalize_champions(incoming)
             if len(clean) != len(incoming):
-                log.info("replace: отброшено %s некорректных записей", len(incoming) - len(clean))
+                return json_err(request, "import validation failed; no data was changed", 400)
             champions = await gist_mutate(lambda items: clean)
 
         else:
@@ -1829,12 +1667,9 @@ async def handle_api_image(request: web.Request):
 
 
 async def start_api_server():
-    app = web.Application(client_max_size=20 * 1024 * 1024)
+    app = web.Application(client_max_size=1024 * 1024)
     app.router.add_route("*", "/api/auth", handle_api_auth)
     app.router.add_route("*", "/api/champions", handle_api_champions)
-    app.router.add_route("*", "/api/guides", handle_api_guides)
-    app.router.add_route("*", "/api/save_guide", handle_api_save_guide)
-    app.router.add_route("*", "/api/upload", handle_api_upload)
     app.router.add_route("*", "/api/image/{file_id}", handle_api_image)
     app.router.add_route("*", "/api/save", handle_api_save)
     app.router.add_route("*", "/api/health", handle_api_health)
@@ -1845,7 +1680,7 @@ async def start_api_server():
     log.info("API server on port %s", PORT)
     if not ALLOWED_ORIGINS:
         log.warning(
-            "ALLOWED_ORIGINS не задан и WEBAPP_URL пуст: CORS разрешён для любого источника. "
+            "ALLOWED_ORIGINS не задан и WEBAPP_URL пуст: браузерные запросы с Origin будут отклоняться. "
             "Задайте ALLOWED_ORIGINS (например, https://your-name.github.io)."
         )
 

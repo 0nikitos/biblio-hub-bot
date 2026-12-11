@@ -804,6 +804,7 @@ async def handle_api_health(request: web.Request):
     if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
     if request.method == "OPTIONS": return preflight(request)
     return json_ok(request, {"service": "biblio-bot-api", "storage": "ok"})
+
 async def handle_api_admins(request: web.Request):
     """Управление списком админов через Mini App"""
     if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)

@@ -57,8 +57,7 @@ MAX_NAME = 120
 MAX_TEXT = 2000
 MAX_URL = 2000
 MAX_SKILLS = 30
-
-TOKEN_TTL = 8 * 3600  # срок жизни админ-токена, сек
+TOKEN_TTL = 8 * 3600
 
 FACTIONS = [
     "Баннереты", "Высшие эльфы", "Священный орден", "Варвары",
@@ -81,36 +80,21 @@ ELEMENTS = ["Magic", "Force", "Spirit", "Void"]
 ELEMENTS_RU = {"Magic": "Магия", "Force": "Сила", "Spirit": "Дух", "Void": "Пустота"}
 ROLES = ["Attack", "Defense", "HP", "Support"]
 BASE_STATS = ("HP", "ATK", "DEF", "SPD", "ACC", "RES", "CDMG")
-
 PAGE_SIZE = 10
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("biblio")
-
 dp = Dispatcher()
 _admin_ids: set[int] = {ADMIN_ID} if ADMIN_ID else set()
 
 
 class AddChamp(StatesGroup):
-    name = State()
-    faction = State()
-    element = State()
-    emoji = State()
-    build = State()
-    build_desc = State()
-    confirm = State()
-
+    name = State(); faction = State(); element = State()
+    emoji = State(); build = State(); build_desc = State(); confirm = State()
 
 class EditChamp(StatesGroup):
-    list = State()
-    menu = State()
-    name = State()
-    faction = State()
-    element = State()
-    emoji = State()
-    build = State()
-    buildDesc = State()
-    confirmDelete = State()
+    list = State(); menu = State(); name = State(); faction = State()
+    element = State(); emoji = State(); build = State(); buildDesc = State(); confirmDelete = State()
 
 
 # ============================================================
@@ -133,7 +117,6 @@ def _as_url(value) -> str:
     return text
 
 FILE_ID_RE = re.compile(r"^[A-Za-z0-9_\-=.]{5,512}$")
-
 def _as_file_id(value) -> str:
     text = _as_text(value, 300)
     return text if FILE_ID_RE.fullmatch(text) else ""
@@ -314,9 +297,7 @@ async def update_champ_fields(champ_id: int, **fields) -> bool:
         nonlocal found
         for champion in champions:
             if champion.get("id") == champ_id:
-                champion.update(fields)
-                found = True
-                break
+                champion.update(fields); found = True; break
         return champions
     await gist_mutate(mutate)
     return found
@@ -348,8 +329,7 @@ def remember_image(file_id: str, data: bytes, mime: str) -> None:
     if len(data) > _IMAGE_CACHE_ITEM_MAX: return
     total = sum(len(item[0]) for item in _image_cache.values())
     while _image_cache and (len(_image_cache) >= _IMAGE_CACHE_MAX or total + len(data) > _IMAGE_CACHE_BYTES):
-        oldest = next(iter(_image_cache))
-        total -= len(_image_cache.pop(oldest)[0])
+        oldest = next(iter(_image_cache)); total -= len(_image_cache.pop(oldest)[0])
     _image_cache[file_id] = (data, mime)
 
 _IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
@@ -601,7 +581,6 @@ async def handle_api_auth(request: web.Request):
     if request.method == "OPTIONS": return preflight(request)
     if request.method != "POST": return json_err(request, "method not allowed", 405)
     if rate_limited(request): return json_err(request, "too many attempts", 429)
-
     allowed, user_id = await authorize(request, allow_pin=True)
     if not allowed: return json_err(request, "unauthorized", 403)
     return json_ok(request, {"token": issue_token(user_id), "expires": int(time.time()) + TOKEN_TTL})
@@ -612,9 +591,7 @@ async def handle_api_champions(request: web.Request):
     if request.method != "GET": return json_err(request, "method not allowed", 405)
     try: champions = normalize_champions(await gist_read())
     except Exception: return json_err(request, "storage unavailable", 502)
-    response = json_ok(request, {"champions": champions})
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    response = json_ok(request, {"champions": champions}); response.headers["Cache-Control"] = "no-store"; return response
 
 async def handle_api_guides(request: web.Request):
     if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
@@ -622,9 +599,7 @@ async def handle_api_guides(request: web.Request):
     if request.method != "GET": return json_err(request, "method not allowed", 405)
     try: guides = await gist_guides_read()
     except Exception: return json_err(request, "storage unavailable", 502)
-    response = json_ok(request, {"guides": guides})
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    response = json_ok(request, {"guides": guides}); response.headers["Cache-Control"] = "no-store"; return response
 
 async def handle_api_guide_categories(request: web.Request):
     if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
@@ -632,24 +607,57 @@ async def handle_api_guide_categories(request: web.Request):
     if request.method != "GET": return json_err(request, "method not allowed", 405)
     try: categories = await gist_guide_categories_read()
     except Exception: return json_err(request, "storage unavailable", 502)
-    response = json_ok(request, {"categories": categories})
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    response = json_ok(request, {"categories": categories}); response.headers["Cache-Control"] = "no-store"; return response
+
+async def handle_api_admins(request: web.Request):
+    if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
+    if request.method == "OPTIONS": return preflight(request)
+    if request.method != "GET": return json_err(request, "method not allowed", 405)
+    allowed, _ = await authorize(request, allow_pin=False)
+    if not allowed: return json_err(request, "unauthorized", 403)
+    try: admins = await gist_admins_read()
+    except Exception: return json_err(request, "storage error", 500)
+    return json_ok(request, {"admins": sorted(list(admins))})
+
+async def handle_api_save_admin(request: web.Request):
+    if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
+    if request.method == "OPTIONS": return preflight(request)
+    if request.method != "POST": return json_err(request, "method not allowed", 405)
+    
+    allowed, user_id = await authorize(request, allow_pin=False)
+    if not allowed or user_id != ADMIN_ID: return json_err(request, "only root admin can manage admins", 403)
+
+    try: payload = await request.json()
+    except Exception: return json_err(request, "invalid json", 400)
+    
+    action = payload.get("action")
+    target_id = payload.get("id")
+    
+    try:
+        target_id = int(target_id)
+        if target_id <= 0: return json_err(request, "invalid id")
+        
+        if action == "add": changed, admins = await change_admin_id(target_id, add=True)
+        elif action == "delete":
+            if target_id == ADMIN_ID: return json_err(request, "cannot delete root admin")
+            changed, admins = await change_admin_id(target_id, add=False)
+        else: return json_err(request, "unknown action")
+            
+        return json_ok(request, {"admins": sorted(list(admins)), "changed": changed})
+    except Exception as e: return json_err(request, str(e), 500)
 
 async def handle_api_save(request: web.Request):
     if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
     if request.method == "OPTIONS": return preflight(request)
     if request.method != "POST": return json_err(request, "method not allowed", 405)
     if rate_limited(request): return json_err(request, "too many requests", 429)
-
     allowed, _ = await authorize(request, allow_pin=False)
     if not allowed: return json_err(request, "unauthorized", 403)
 
     try: payload = await request.json()
     except Exception: return json_err(request, "invalid json", 400)
 
-    action = payload.get("action")
-    created_id = None
+    action = payload.get("action"); created_id = None
 
     try:
         if action == "upsert":
@@ -670,8 +678,7 @@ async def handle_api_save(request: web.Request):
         elif action == "replace":
             incoming = payload.get("champions")
             if not isinstance(incoming, list): return json_err(request, "array required")
-            clean = normalize_champions(incoming)
-            champions = await gist_mutate(lambda items: clean)
+            clean = normalize_champions(incoming); champions = await gist_mutate(lambda items: clean)
         else: return json_err(request, "unknown action")
         return json_ok(request, {"champions": champions, "id": created_id})
     except Exception:
@@ -683,15 +690,12 @@ async def handle_api_save_guide(request: web.Request):
     if request.method == "OPTIONS": return preflight(request)
     if request.method != "POST": return json_err(request, "method not allowed", 405)
     if rate_limited(request): return json_err(request, "too many requests", 429)
-
     allowed, _ = await authorize(request, allow_pin=False)
     if not allowed: return json_err(request, "unauthorized", 403)
 
     try: payload = await request.json()
     except Exception: return json_err(request, "invalid json", 400)
-
-    action = payload.get("action")
-    created_id = None
+    action = payload.get("action"); created_id = None
 
     try:
         guides = await gist_guides_read()
@@ -707,8 +711,7 @@ async def handle_api_save_guide(request: web.Request):
                 guide["id"] = max(numeric_ids, default=0) + 1; guides.append(guide)
             created_id = guide["id"]
         elif action == "delete":
-            gid = int(payload.get("id"))
-            guides = [g for g in guides if g.get("id") != gid]
+            gid = int(payload.get("id")); guides = [g for g in guides if g.get("id") != gid]
         else: return json_err(request, "unknown action")
         await gist_guides_write(guides)
         return json_ok(request, {"guides": guides, "id": created_id})
@@ -719,7 +722,6 @@ async def handle_api_save_guide_category(request: web.Request):
     if request.method == "OPTIONS": return preflight(request)
     if request.method != "POST": return json_err(request, "method not allowed", 405)
     if rate_limited(request): return json_err(request, "too many requests", 429)
-
     allowed, _ = await authorize(request, allow_pin=False)
     if not allowed: return json_err(request, "unauthorized", 403)
 
@@ -746,7 +748,6 @@ async def handle_api_upload(request: web.Request):
     if request.method == "OPTIONS": return preflight(request)
     if request.method != "POST": return json_err(request, "method not allowed", 405)
     if rate_limited(request): return json_err(request, "too many requests", 429)
-
     allowed, _ = await authorize(request, allow_pin=True)
     if not allowed: return json_err(request, "unauthorized", 403)
 
@@ -788,6 +789,8 @@ async def start_api_server():
     app.router.add_route("*", "/api/champions", handle_api_champions)
     app.router.add_route("*", "/api/guides", handle_api_guides)
     app.router.add_route("*", "/api/guide_categories", handle_api_guide_categories)
+    app.router.add_route("*", "/api/admins", handle_api_admins)
+    app.router.add_route("*", "/api/save_admin", handle_api_save_admin)
     app.router.add_route("*", "/api/save_guide_category", handle_api_save_guide_category)
     app.router.add_route("*", "/api/image/{file_id}", handle_api_image)
     app.router.add_route("*", "/api/save", handle_api_save)

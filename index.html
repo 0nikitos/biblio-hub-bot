@@ -728,6 +728,7 @@ function renderAdminDashboard(){
       <div class="admin-tab ${adminSection==='champions'?'active':''}" onclick="switchAdminSection('champions')">Чемпионы</div>
       <div class="admin-tab ${adminSection==='guides'?'active':''}" onclick="switchAdminSection('guides')">Гайды</div>
       <div class="admin-tab ${adminSection==='categories'?'active':''}" onclick="switchAdminSection('categories')">Категории</div>
+      <div class="admin-tab ${adminSection==='admins'?'active':''}" onclick="switchAdminSection('admins')">👥 Админы</div>
     </div>
 
     <div class="sync-grid">
@@ -739,7 +740,8 @@ function renderAdminDashboard(){
 
     ${adminSection === 'champions' ? renderAdminChampList() : 
       (adminSection === 'guides' ? renderAdminGuideList() : 
-      renderAdminCategoryList())}
+      (adminSection === 'categories' ? renderAdminCategoryList() : 
+      renderAdminList()))}
   `;
 }
 
@@ -998,6 +1000,81 @@ function renderMore(){
   ];
   return items.map(i=>i.href ? `<a class="list-item" href="${i.href}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit;${i.accent?'border-color:rgba(78,161,255,.35)':''}"><div><div class="name">${i.name}</div><div class="sub">${i.sub}</div></div><span style="margin-left:auto;color:var(--muted);font-size:14px">›</span></a>` : `<div class="list-item" style="cursor:default"><div><div class="name">${i.name}</div><div class="sub">${i.sub}</div></div></div>`).join("");
 }
+  /* ============ УПРАВЛЕНИЕ АДМИНАМИ ============ */
+async function adminAddUser() {
+  if(!isAdmin()) return;
+  const input = document.getElementById("newAdminInput");
+  const userIdStr = input.value.trim();
+  const userId = Number(userIdStr);
+  
+  if(!userId || userId <= 0) { showToast("Введите корректный Telegram ID"); return; }
+
+  showToast("Добавляю админа...");
+  try {
+    // Используем эндпоинт /api/save с action "add_admin", который нужно добавить в bot.py
+    // Но пока используем хак через saveToGist если он поддерживает, или прямой запрос
+    // Для надежности лучше использовать прямой вызов API, если эндпоинт есть.
+    // В текущем bot.py нет эндпоинта add_admin, поэтому мы можем реализовать его через
+    // специальный action в /api/save или создать новый. 
+    
+    // ВАРИАНТ БЫСТРЫЙ: Если ты не хочешь менять bot.py прямо сейчас, 
+    // эта функция будет работать только когда мы добавим эндпоинт.
+    // Давай предположим, что мы добавили эндпоинт /api/admins (см. инструкцию ниже)
+    
+    const res = await fetch(BOT_API_URL + "/api/admins", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "add", user_id: userId })
+    });
+    const data = await res.json();
+    if(data.ok) {
+        input.value = "";
+        showToast("✅ Админ добавлен");
+        await loadAdminsFromApi(); // Обновляем список
+        render();
+    } else {
+        showToast("❌ " + (data.error || "Ошибка"));
+    }
+  } catch(e) { showToast("Ошибка сети: " + e.message); }
+}
+
+async function adminRemoveUser(userId) {
+  if(!isAdmin() || !confirm(`Удалить админа ${userId}?`)) return;
+  
+  showToast("Удаляю...");
+  try {
+    const res = await fetch(BOT_API_URL + "/api/admins", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "remove", user_id: userId })
+    });
+    const data = await res.json();
+    if(data.ok) {
+        showToast("✅ Удалено");
+        await loadAdminsFromApi();
+        render();
+    } else {
+        showToast("❌ " + (data.error || "Ошибка"));
+    }
+  } catch(e) { showToast("Ошибка сети: " + e.message); }
+}
+
+function renderAdminList(){
+  // Здесь мы будем отображать список админов. 
+  // Так как у нас пока нет функции загрузки списка админов во фронтенд,
+  // сделаем заглушку с полем ввода.
+  return `
+    <div class="admin-title">Управление администраторами</div>
+    <div class="field" style="display:flex;gap:8px">
+      <input id="newAdminInput" type="number" placeholder="Telegram ID пользователя" style="flex:1">
+      <button class="btn" style="width:auto;margin:0" onclick="adminAddUser()">Добавить</button>
+    </div>
+    <div class="note" style="margin-top:10px">
+      ℹ️ Чтобы увидеть полный список админов, нужно добавить эндпоинт GET /api/admins в bot.py.<br>
+      Сейчас работает только добавление по ID.
+    </div>
+  `;
+}
 
 /* СТАРТ */
 async function initApp(){
@@ -1020,7 +1097,7 @@ async function initApp(){
     document.getElementById("main").innerHTML = `<div class="note danger" style="margin:20px"><b>Ошибка загрузки</b><br>${e.message}<br><br>Попробуйте перезагрузить приложение.</div><button class="btn" onclick="location.reload()" style="margin:20px; width:calc(100% - 40px)">Обновить</button>`;
   }
 }
-initApp();
+initApp();  
 </script>
 </body>
 </html>

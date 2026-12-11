@@ -717,11 +717,24 @@ function renderHome(){
 function renderAdminDashboard(){
   const tg = getTelegramUserId(); 
   const sess = Boolean(getAdminToken());
-  const method = tg && ADMIN_IDS.includes(tg) ? "Telegram ID" : (sess ? "Код/токен" : "—");
+  
+  // Определяем метод доступа
+  let method = "—";
+  if(tg && ADMIN_IDS.includes(tg)) method = "Telegram ID";
+  else if(sess) method = "Код/токен";
+
+  // Проверяем статус главного админа
+  const isMainAdmin = tg && tg === ADMIN_IDS[0]; 
+  
   const apiStatus = apiConfigured() ? `<span class="source api">API: подключён</span>` : `<span class="source">API: не настроен</span>`;
 
   return `
-    <div class="admin-identity"><span class="badge">АДМИН</span><span>Доступ: ${method}</span>${apiStatus}</div>
+    <div class="admin-identity">
+      <span class="badge">АДМИН</span>
+      <span>Доступ: ${method}</span>
+      ${isMainAdmin ? '<span style="color:#ffd54a; font-weight:600;">⭐ Главный администратор</span>' : ''}
+      ${apiStatus}
+    </div>
     ${!apiConfigured() ? `<div class="note danger">API не настроен. Сохранения локальные.</div>` : ""}
     
     <div class="admin-tab-row">

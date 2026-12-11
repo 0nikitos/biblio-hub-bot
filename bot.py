@@ -804,6 +804,40 @@ async def handle_api_health(request: web.Request):
     if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
     if request.method == "OPTIONS": return preflight(request)
     return json_ok(request, {"service": "biblio-bot-api", "storage": "ok"})
+async def handle_api_admins(request: web.Request):
+    """Управление списком админов через Mini App"""
+    if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
+    if request.method == "OPTIONS": return preflight(request)
+    if request.method != "POST": return json_err(request, "method not allowed", 405)
+    
+    # Проверяем, что requester - главный админ (Owner)
+    allowed, user_id = await authorize(request, allow_pin=False)
+    if not allowed or user_id != ADMIN_ID: 
+        return json_err(request, "only main admin can manage admins", 403)
+
+    try: payload = await request.json()
+    except Exception: return json_err(request, "invalid json", 400)
+
+    action = payload.get("action")
+    target_id = int(payload.get("user_id", 0))
+    
+    if target_id <= 0: return json_err(request, "invalid user_id", 400)
+    if target_id == ADMIN_ID: return json_err(request, "cannot modify main admin", 400)
+
+    try:
+        if action == "add":
+            changed, admins = await change_admin_id(target_id, add=True)
+            msg = "Added" if changed else "Already exists"
+        elif action == "remove":
+            changed, admins = await change_admin_id(target_id, add=False)
+            msg = "Removed" if changed else "Not found"
+        else:
+            return json_err(request, "unknown action", 400)
+            
+        return json_ok(request, {"message": msg, "admins": sorted(list(admins))})
+    except Exception as e:
+        log.exception("Admin management error")
+        return json_err(request, str(e), 500)    
 
 async def start_api_server():
     app = web.Application(client_max_size=20 * 1024 * 1024)
@@ -817,6 +851,7 @@ async def start_api_server():
     app.router.add_route("*", "/api/save_guide", handle_api_save_guide)
     app.router.add_route("*", "/api/upload", handle_api_upload)
     app.router.add_route("*", "/api/health", handle_api_health)
+    app.router.add_route("*", "/api/admins", handle_api_admins)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)

@@ -1002,15 +1002,17 @@ function renderMore(){
 /* СТАРТ */
 async function initApp(){
   try {
-    if(window.Telegram && Telegram.WebApp){ Telegram.WebApp.ready(); Telegram.WebApp.expand(); }
+    if(window.Telegram && Telegram.WebApp){ 
+        Telegram.WebApp.ready(); 
+        Telegram.WebApp.expand(); 
+    }
+    
     document.getElementById("main").innerHTML = '<div class="loading">Загружаю данные...</div>';
+    
     loadShards(); 
     await initData(); 
     
-    // Загружаем админов, если мы в админке
-    if (isAdmin() && apiConfigured()) {
-      await loadAdmins();
-    }
+    // Убран вызов loadAdmins(), так как эта функция не определена
     
     render();
   } catch(e) {
@@ -1022,3 +1024,4 @@ initApp();
 </script>
 </body>
 </html>
+

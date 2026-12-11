@@ -391,7 +391,6 @@ const DEFAULT_CATEGORIES = ["Все", "Новичкам", "КБ", "Гидра", 
 
 let GUIDES = [];
 let GUIDE_CATEGORIES = [...DEFAULT_CATEGORIES];
-let ADMIN_LIST = [];
 
 const TOOLS = [
   {id:"crit",emoji:"💥",name:"Калькулятор крит. урона",status:"встроен",cls:"new",open:"openCrit"},
@@ -508,7 +507,7 @@ function toggleBuild(){ buildOpen=!buildOpen; render(); }
 function openAdmin(){ if(!isAdmin()){ showToast("Нет доступа"); return; } view="admin"; adminEditing=null; adminSkills=[]; adminGuideEditing=null; render(); }
 function switchAdminSection(sec) { 
   adminSection = sec; adminEditing = null; adminGuideEditing = null; 
-  if (sec === 'admins') { loadAdmins(); } else { render(); }
+  render();
 }
 
 function adminNewChampion(){
@@ -607,50 +606,6 @@ async function adminDeleteCategory(name) {
   const result = await saveCategoryToGist("delete", {name});
   if(result.ok) { showToast("✅ Удалено"); render(); }
   else showToast("❌ " + result.error);
-}
-
-async function loadAdmins() {
-  if(!apiConfigured()) return;
-  try {
-    const data = await apiRequest("/api/admins", { headers: authHeaders() });
-    ADMIN_LIST = data.admins || [];
-    render();
-  } catch(e) { showToast("Не удалось загрузить список админов"); }
-}
-
-async function saveAdminToGist(action, targetId) {
-  return await apiRequest("/api/save_admin", {
-    method: "POST",
-    headers: authHeaders(),
-    body: JSON.stringify({ action, id: targetId })
-  });
-}
-
-async function adminAddAdmin() {
-  const input = document.getElementById("newAdminId");
-  const id = Number(input.value);
-  if(!id || id <= 0) { showToast("Введите корректный ID"); return; }
-  if(!apiConfigured()) { showToast("API не настроен"); return; }
-  
-  showToast("Сохраняю...");
-  try {
-    await saveAdminToGist("add", id);
-    input.value = "";
-    showToast("✅ Админ добавлен");
-    await loadAdmins();
-  } catch(e) { showToast("❌ " + e.message); }
-}
-
-async function adminDeleteAdmin(id) {
-  if(!confirm(`Удалить администратора ${id}?`)) return;
-  if(!apiConfigured()) { showToast("API не настроен"); return; }
-  
-  showToast("Удаляю...");
-  try {
-    await saveAdminToGist("delete", id);
-    showToast("✅ Админ удалён");
-    await loadAdmins();
-  } catch(e) { showToast("❌ " + e.message); }
 }
 
 async function uploadGuideImage(input) {
@@ -773,7 +728,6 @@ function renderAdminDashboard(){
       <div class="admin-tab ${adminSection==='champions'?'active':''}" onclick="switchAdminSection('champions')">Чемпионы</div>
       <div class="admin-tab ${adminSection==='guides'?'active':''}" onclick="switchAdminSection('guides')">Гайды</div>
       <div class="admin-tab ${adminSection==='categories'?'active':''}" onclick="switchAdminSection('categories')">Категории</div>
-      <div class="admin-tab ${adminSection==='admins'?'active':''}" onclick="switchAdminSection('admins')">Админы</div>
     </div>
 
     <div class="sync-grid">
@@ -785,8 +739,7 @@ function renderAdminDashboard(){
 
     ${adminSection === 'champions' ? renderAdminChampList() : 
       (adminSection === 'guides' ? renderAdminGuideList() : 
-      (adminSection === 'categories' ? renderAdminCategoryList() : 
-      renderAdminAdminsList()))}
+      renderAdminCategoryList())}
   `;
 }
 
@@ -813,25 +766,6 @@ function renderAdminCategoryList(){
     <div style="margin-top:16px">
       ${GUIDE_CATEGORIES.map(c => `<div class="admin-card"><div class="info"><div class="n">${esc(c)}</div></div><div class="actions"><button class="admin-btn danger" onclick="adminDeleteCategory('${esc(c)}')">🗑</button></div></div>`).join("")}
     </div>`;
-}
-
-function renderAdminAdminsList(){
-  return `
-    <div class="admin-title">Администраторы</div>
-    <div class="field" style="display:flex;gap:8px;margin-bottom:16px">
-      <input id="newAdminId" type="number" placeholder="Telegram ID" style="flex:1">
-      <button class="btn" style="width:auto;margin:0" onclick="adminAddAdmin()">Добавить</button>
-    </div>
-    <div>
-      ${ADMIN_LIST.length === 0 ? `<p style="color:var(--muted);text-align:center;padding:20px 0;font-size:13px">Список пуст.</p>` : 
-      ADMIN_LIST.map(id => `
-        <div class="admin-card">
-          <div class="info"><div class="n">${id} ${id === ADMIN_IDS[0] ? '(Главный)' : ''}</div></div>
-          ${id !== ADMIN_IDS[0] ? `<div class="actions"><button class="admin-btn danger" onclick="adminDeleteAdmin(${id})">🗑</button></div>` : ''}
-        </div>
-      `).join("")}
-    </div>
-  `;
 }
 
 function renderAdminGuideForm(){
@@ -1060,7 +994,7 @@ function renderMore(){
     {name:"💎 Донат и услуги", sub:"Прайс", href:LINKS.praice, accent:true}, {name:"Сообщество (чат)", sub:"@raidShadowLegend", href:LINKS.chat},
     {name:"Правила чата и библиотеки", sub:"telegra.ph", href:LINKS.rules}, {name:"Кланы → Набор", sub:"@raidSL_clan", href:LINKS.clansJoin},
     {name:"Кланы → Поиск", sub:"@toooyaaa_s_clans", href:LINKS.clansSearch}, {name:"Канал библиотеки", sub:"@toooyaaa_s_channel", href:LINKS.channel},
-    {name:"О приложении", sub:"v4.3 · Admins & Categories"}
+    {name:"О приложении", sub:"v4.4 · Bot Admin Control"}
   ];
   return items.map(i=>i.href ? `<a class="list-item" href="${i.href}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit;${i.accent?'border-color:rgba(78,161,255,.35)':''}"><div><div class="name">${i.name}</div><div class="sub">${i.sub}</div></div><span style="margin-left:auto;color:var(--muted);font-size:14px">›</span></a>` : `<div class="list-item" style="cursor:default"><div><div class="name">${i.name}</div><div class="sub">${i.sub}</div></div></div>`).join("");
 }

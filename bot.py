@@ -416,15 +416,73 @@ async def deny(target):
 async def not_a_command(message: Message) -> bool:
     return not (message.text or "").startswith("/")
 
+# ============================================================
+#  КОМАНДЫ УПРАВЛЕНИЯ АДМИНАМИ (Только в боте)
+# ============================================================
+def is_owner(source) -> bool:
+    user = getattr(source, "from_user", None)
+    return bool(user and ADMIN_ID and user.id == ADMIN_ID)
+
+def parse_admin_id(args: str | None) -> int | None:
+    try: user_id = int((args or "").strip())
+    except ValueError: return None
+    return user_id if 0 < user_id < 2**63 else None
+
+@dp.message(Command("addadmin"))
+async def cmd_add_admin(message: Message, command: CommandObject):
+    if not is_owner(message):
+        return await message.answer("⛔ Только главный администратор может добавлять админов.")
+    user_id = parse_admin_id(command.args)
+    if user_id is None:
+        return await message.answer("Использование: /addadmin <Telegram ID>\nУзнать ID можно через @userinfobot.")
+    try:
+        changed, admins = await change_admin_id(user_id, add=True)
+        if changed:
+            await message.answer(f"✅ Пользователь {user_id} теперь администратор.")
+        else:
+            await message.answer(f"Пользователь {user_id} уже является администратором.")
+    except Exception as error:
+        await message.answer(f"❌ Не удалось сохранить: {error}")
+
+@dp.message(Command("deladmin"))
+async def cmd_del_admin(message: Message, command: CommandObject):
+    if not is_owner(message):
+        return await message.answer("⛔ Только главный администратор может удалять админов.")
+    user_id = parse_admin_id(command.args)
+    if user_id is None:
+        return await message.answer("Использование: /deladmin <Telegram ID>")
+    try:
+        changed, admins = await change_admin_id(user_id, add=False)
+        if changed:
+            await message.answer(f"✅ Пользователь {user_id} больше не администратор.")
+        else:
+            await message.answer(f"Пользователь {user_id} не найден в списке.")
+    except ValueError as error:
+        await message.answer(f"⛔ {error}")
+    except Exception as error:
+        await message.answer(f"❌ Не удалось сохранить: {error}")
+
+@dp.message(Command("admins"))
+async def cmd_admins(message: Message):
+    if not is_owner(message):
+        return await message.answer("⛔ Список администраторов доступен только главному администратору.")
+    try:
+        admins = await gist_admins_read()
+        await message.answer("Администраторы:\n" + "\n".join(str(i) for i in sorted(admins)))
+    except Exception as error:
+        await message.answer(f"❌ Не удалось прочитать список: {error}")
+
 
 # ============================================================
-#  КОМАНДЫ БОТА
+#  ОСНОВНЫЕ КОМАНДЫ БОТА
 # ============================================================
 @dp.message(Command("start"))
 async def cmd_start(message: Message):
     text = "👋 Привет!\n\n"
     if is_admin(message):
         text += "Управление:\n/add — добавить\n/edit — редактировать\n/list — список\n/export — скачать\n/help — помощь\n\n📱 Mini App: см. кнопку ниже."
+        if is_owner(message):
+            text += "\n\n👑 Управление админами:\n/addadmin <ID>\n/deladmin <ID>\n/admins"
     else:
         text += "📱 Откройте Библиотеку кнопкой ниже."
     builder = InlineKeyboardBuilder()
@@ -434,7 +492,9 @@ async def cmd_start(message: Message):
 @dp.message(Command("help"))
 async def cmd_help(message: Message):
     if not is_admin(message): return await message.answer("Нажмите кнопку в /start.")
-    await message.answer("Добавление: /add\nРедактирование: /edit\nСписок: /list\nБэкап: /export\nСохранения из Mini App идут через API.")
+    text = "Добавление: /add\nРедактирование: /edit\nСписок: /list\nБэкап: /export\nСохранения из Mini App идут через API."
+    if is_owner(message): text += "\n\nАдмины: /addadmin, /deladmin, /admins"
+    await message.answer(text)
 
 @dp.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext):
@@ -609,43 +669,6 @@ async def handle_api_guide_categories(request: web.Request):
     except Exception: return json_err(request, "storage unavailable", 502)
     response = json_ok(request, {"categories": categories}); response.headers["Cache-Control"] = "no-store"; return response
 
-async def handle_api_admins(request: web.Request):
-    if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
-    if request.method == "OPTIONS": return preflight(request)
-    if request.method != "GET": return json_err(request, "method not allowed", 405)
-    allowed, _ = await authorize(request, allow_pin=False)
-    if not allowed: return json_err(request, "unauthorized", 403)
-    try: admins = await gist_admins_read()
-    except Exception: return json_err(request, "storage error", 500)
-    return json_ok(request, {"admins": sorted(list(admins))})
-
-async def handle_api_save_admin(request: web.Request):
-    if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
-    if request.method == "OPTIONS": return preflight(request)
-    if request.method != "POST": return json_err(request, "method not allowed", 405)
-    
-    allowed, user_id = await authorize(request, allow_pin=False)
-    if not allowed or user_id != ADMIN_ID: return json_err(request, "only root admin can manage admins", 403)
-
-    try: payload = await request.json()
-    except Exception: return json_err(request, "invalid json", 400)
-    
-    action = payload.get("action")
-    target_id = payload.get("id")
-    
-    try:
-        target_id = int(target_id)
-        if target_id <= 0: return json_err(request, "invalid id")
-        
-        if action == "add": changed, admins = await change_admin_id(target_id, add=True)
-        elif action == "delete":
-            if target_id == ADMIN_ID: return json_err(request, "cannot delete root admin")
-            changed, admins = await change_admin_id(target_id, add=False)
-        else: return json_err(request, "unknown action")
-            
-        return json_ok(request, {"admins": sorted(list(admins)), "changed": changed})
-    except Exception as e: return json_err(request, str(e), 500)
-
 async def handle_api_save(request: web.Request):
     if not _origin_allowed(request.headers.get("Origin", "")): return json_err(request, "origin not allowed", 403)
     if request.method == "OPTIONS": return preflight(request)
@@ -789,8 +812,6 @@ async def start_api_server():
     app.router.add_route("*", "/api/champions", handle_api_champions)
     app.router.add_route("*", "/api/guides", handle_api_guides)
     app.router.add_route("*", "/api/guide_categories", handle_api_guide_categories)
-    app.router.add_route("*", "/api/admins", handle_api_admins)
-    app.router.add_route("*", "/api/save_admin", handle_api_save_admin)
     app.router.add_route("*", "/api/save_guide_category", handle_api_save_guide_category)
     app.router.add_route("*", "/api/image/{file_id}", handle_api_image)
     app.router.add_route("*", "/api/save", handle_api_save)

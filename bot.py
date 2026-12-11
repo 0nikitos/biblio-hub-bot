@@ -32,6 +32,7 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 # ---------- КОНФИГ ----------
+# ВАЖНО: Убраны лишние пробелы внутри кавычек
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
 GIST_ID = os.getenv("GIST_ID", "").strip()

@@ -1,5 +1,4 @@
 """Biblio Bot — Telegram-бот и HTTP-API для Mini App «Biblio Hub».
-
 Хранилище: GitHub Gist (champions.json, guides.json, guide_categories.json, admins.json).
 Транспорт: long polling (aiogram) + aiohttp на том же event loop.
 """

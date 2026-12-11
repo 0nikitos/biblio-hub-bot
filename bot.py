@@ -851,7 +851,8 @@ async def start_api_server():
     app.router.add_route("*", "/api/save_guide", handle_api_save_guide)
     app.router.add_route("*", "/api/upload", handle_api_upload)
     app.router.add_route("*", "/api/health", handle_api_health)
-    app.router.add_route("*", "/api/admins", handle_api_admins)
+    app.router.add_route("*", "/api/admins", handle_api_admins) 
+    
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)

@@ -249,7 +249,7 @@
 /* ============================================================
    🔐 АДМИН-КОНФИГ
    ============================================================ */
-const ADMIN_IDS = [443688649];             
+const ADMIN_IDS = [443688649];
 const ADMIN_TOKEN_KEY = "biblio_admin_token";
 const ADMIN_EXP_KEY = "biblio_admin_exp";
 const LOCAL_ADMIN_KEY = "biblio_local_admin";
@@ -391,6 +391,7 @@ const DEFAULT_CATEGORIES = ["Все", "Новичкам", "КБ", "Гидра", 
 
 let GUIDES = [];
 let GUIDE_CATEGORIES = [...DEFAULT_CATEGORIES];
+let ADMIN_LIST = [];
 
 const TOOLS = [
   {id:"crit",emoji:"💥",name:"Калькулятор крит. урона",status:"встроен",cls:"new",open:"openCrit"},
@@ -422,8 +423,8 @@ function loadLocalCategories(){
   return null;
 }
 function saveLocal(){
-  try { 
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(CHAMPIONS)); 
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(CHAMPIONS));
     localStorage.setItem(STORAGE_GUIDES_KEY, JSON.stringify(GUIDES));
     localStorage.setItem(STORAGE_CATEGORIES_KEY, JSON.stringify(GUIDE_CATEGORIES));
   } catch(e){}
@@ -437,15 +438,15 @@ async function loadFromApi(){
       fetch(BOT_API_URL + "/api/guides?t=" + Date.now(), {cache:"no-store"}),
       fetch(BOT_API_URL + "/api/guide_categories?t=" + Date.now(), {cache:"no-store"})
     ]);
-    
+
     if(!resC.ok) throw new Error("HTTP error (champions)");
-    
+
     const dataC = await resC.json();
     CHAMPIONS = (dataC.ok && Array.isArray(dataC.champions)) ? dataC.champions.map(c => ({...c, frac: normalizeFaction(c.frac)})) : [];
-    
+
     if(resG.ok) { const dataG = await resG.json(); if(dataG.ok && Array.isArray(dataG.guides)) GUIDES = dataG.guides; }
     if(resCat.ok) { const dataCat = await resCat.json(); if(dataCat.ok && Array.isArray(dataCat.categories) && dataCat.categories.length > 0) GUIDE_CATEGORIES = dataCat.categories; }
-    
+
     dataSource = "gist"; gistError = ""; saveLocal();
     return true;
   } catch(e){ gistError = String(e.message || e); return false; }
@@ -488,7 +489,7 @@ function closeLightbox(){ document.getElementById("lightbox").classList.add("hid
 /* Навигация */
 let view="home", currentTab="champions", stack=[], searchQuery="", guideFilter="Все",
     filters={elements:new Set(),roles:new Set(),factions:new Set()}, filterPanelOpen=false,
-    openAbilities=new Set(), buildOpen=false, 
+    openAbilities=new Set(), buildOpen=false,
     adminEditing=null, adminSkills=[], adminIsNew=false,
     adminGuideEditing=null, adminGuideIsNew=false, adminSection="champions",
     isSavingChamp = false, isSavingGuide = false, isUploadingImage = false;
@@ -505,9 +506,15 @@ function toggleBuild(){ buildOpen=!buildOpen; render(); }
 
 /* ============ АДМИН ============ */
 function openAdmin(){ if(!isAdmin()){ showToast("Нет доступа"); return; } view="admin"; adminEditing=null; adminSkills=[]; adminGuideEditing=null; render(); }
-function switchAdminSection(sec) { 
-  adminSection = sec; adminEditing = null; adminGuideEditing = null; 
-  render();
+
+/* ИСПРАВЛЕНО: при переходе на вкладку «Админы» подгружаем список с сервера */
+function switchAdminSection(sec) {
+  adminSection = sec; adminEditing = null; adminGuideEditing = null;
+  if (sec === 'admins' && apiConfigured()) {
+    loadAdminsFromApi();
+  } else {
+    render();
+  }
 }
 
 function adminNewChampion(){
@@ -608,6 +615,63 @@ async function adminDeleteCategory(name) {
   else showToast("❌ " + result.error);
 }
 
+/* --- УПРАВЛЕНИЕ АДМИНАМИ (ИСПРАВЛЕНО) --- */
+
+async function loadAdminsFromApi() {
+  if(!apiConfigured()) { render(); return; }
+  try {
+    const data = await apiRequest("/api/admins", { headers: authHeaders() });
+    if(data.ok && Array.isArray(data.admins)) {
+      ADMIN_LIST = data.admins;
+    }
+  } catch(e) {
+    console.warn("Не удалось загрузить админов:", e);
+  }
+  render();
+}
+
+async function adminAddUser() {
+  if(!isAdmin()) return;
+  const input = document.getElementById("newAdminInput");
+  const userId = Number(input.value.trim());
+  if(!userId || userId <= 0) { showToast("Введите корректный Telegram ID"); return; }
+
+  showToast("Добавляю админа...");
+  try {
+    const data = await apiRequest("/api/admins", {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ action: "add", user_id: userId })
+    });
+    if(data.ok) {
+      input.value = "";
+      showToast("✅ Админ добавлен");
+      await loadAdminsFromApi();
+    } else {
+      showToast("❌ " + (data.error || "Ошибка"));
+    }
+  } catch(e) { showToast("Ошибка сети: " + e.message); }
+}
+
+async function adminRemoveUser(userId) {
+  if(!isAdmin() || !confirm(`Удалить админа ${userId}?`)) return;
+
+  showToast("Удаляю...");
+  try {
+    const data = await apiRequest("/api/admins", {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ action: "remove", user_id: userId })
+    });
+    if(data.ok) {
+      showToast("✅ Удалено");
+      await loadAdminsFromApi();
+    } else {
+      showToast("❌ " + (data.error || "Ошибка"));
+    }
+  } catch(e) { showToast("Ошибка сети: " + e.message); }
+}
+
 async function uploadGuideImage(input) {
   if(!input.files || !input.files[0] || isUploadingImage) return;
   if(!apiConfigured()) { showToast("API не настроен"); return; }
@@ -647,7 +711,7 @@ async function uploadChampionImage(input, type) {
     if(!data.ok) throw new Error(data.error || "unknown error");
     if (type === 'portrait') { adminEditing.portraitFileId = data.file_id; adminEditing.portraitUrl = ""; adminEditing.emoji = "🖼️"; }
     else if (type === 'build') { adminEditing.buildFileId = data.file_id; adminEditing.buildUrl = ""; }
-    showToast("Картинка загружена!"); render(); 
+    showToast("Картинка загружена!"); render();
   } catch(e) { showToast("Ошибка: " + e.message); }
   finally { input.value = ""; isUploadingImage = false; }
 }
@@ -680,7 +744,7 @@ function render(){
   const showSearch = currentTab === "champions" && stack.length === 0;
   searchRow.classList.toggle("hidden", !showSearch);
   if(showSearch){ const count = getActiveFilterCount(); filterBadge.textContent = count; filterBadge.classList.toggle("hidden", count === 0); filterBtn.classList.toggle("active", filterPanelOpen); }
-  
+
   const screen = stack.length ? stack[stack.length-1] : {type: currentTab};
   let nav = stack.length ? `<button class="back" onclick="back()">‹ Назад</button>` : `<button class="back" onclick="goHome()">‹ В главное меню</button>`;
 
@@ -715,17 +779,14 @@ function renderHome(){
 }
 
 function renderAdminDashboard(){
-  const tg = getTelegramUserId(); 
+  const tg = getTelegramUserId();
   const sess = Boolean(getAdminToken());
-  
-  // Определяем метод доступа
+
   let method = "—";
   if(tg && ADMIN_IDS.includes(tg)) method = "Telegram ID";
   else if(sess) method = "Код/токен";
 
-  // Проверяем статус главного админа
-  const isMainAdmin = tg && tg === ADMIN_IDS[0]; 
-  
+  const isMainAdmin = tg && tg === ADMIN_IDS[0];
   const apiStatus = apiConfigured() ? `<span class="source api">API: подключён</span>` : `<span class="source">API: не настроен</span>`;
 
   return `
@@ -736,7 +797,7 @@ function renderAdminDashboard(){
       ${apiStatus}
     </div>
     ${!apiConfigured() ? `<div class="note danger">API не настроен. Сохранения локальные.</div>` : ""}
-    
+
     <div class="admin-tab-row">
       <div class="admin-tab ${adminSection==='champions'?'active':''}" onclick="switchAdminSection('champions')">Чемпионы</div>
       <div class="admin-tab ${adminSection==='guides'?'active':''}" onclick="switchAdminSection('guides')">Гайды</div>
@@ -751,9 +812,9 @@ function renderAdminDashboard(){
       <button class="admin-btn" onclick="adminLogout()">🚪 Выйти</button>
     </div>
 
-    ${adminSection === 'champions' ? renderAdminChampList() : 
-      (adminSection === 'guides' ? renderAdminGuideList() : 
-      (adminSection === 'categories' ? renderAdminCategoryList() : 
+    ${adminSection === 'champions' ? renderAdminChampList() :
+      (adminSection === 'guides' ? renderAdminGuideList() :
+      (adminSection === 'categories' ? renderAdminCategoryList() :
       renderAdminList()))}
   `;
 }
@@ -783,6 +844,29 @@ function renderAdminCategoryList(){
     </div>`;
 }
 
+/* ИСПРАВЛЕНО: полный список админов + форма добавления */
+function renderAdminList(){
+  const listHtml = ADMIN_LIST.length === 0
+    ? `<p style="color:var(--muted);text-align:center;padding:20px 0;font-size:13px">Пока только главный админ.</p>`
+    : ADMIN_LIST.map(id => `
+        <div class="admin-card">
+          <div class="avatar">👤</div>
+          <div class="info">
+            <div class="n">${id} ${id === ADMIN_IDS[0] ? '⭐ Главный' : ''}</div>
+          </div>
+          ${id !== ADMIN_IDS[0] ? `<div class="actions"><button class="admin-btn danger" onclick="adminRemoveUser(${id})">🗑</button></div>` : ''}
+        </div>`).join("");
+
+  return `
+    <div class="admin-title">Администраторы (${ADMIN_LIST.length})</div>
+    <div class="field" style="display:flex;gap:8px">
+      <input id="newAdminInput" type="number" placeholder="Telegram ID пользователя" style="flex:1">
+      <button class="btn" style="width:auto;margin:0" onclick="adminAddUser()">Добавить</button>
+    </div>
+    <div style="margin-top:16px">${listHtml}</div>
+  `;
+}
+
 function renderAdminGuideForm(){
   const e = adminGuideEditing;
   return `
@@ -795,7 +879,7 @@ function renderAdminGuideForm(){
           ${GUIDE_CATEGORIES.map(c=>`<option value="${esc(c)}" ${e.category===c?'selected':''}>${esc(c)}</option>`).join("")}
         </select>
       </div>
-      
+
       <div class="field">
         <label>Текст гайда</label>
         <div style="display:flex;gap:8px;margin-bottom:8px">
@@ -829,7 +913,7 @@ function renderAdminForm(){
       </div>
       <div class="field"><label>Фракция</label><select onchange="adminEditing.frac = this.value">${factions.map(x=>`<option value="${x}" ${e.frac===x?'selected':''}>${fracRus(x)}</option>`).join("")}</select></div>
       <div class="field"><label>Эмодзи</label><input value="${esc(e.emoji||'')}" oninput="adminEditing.emoji = this.value" maxlength="4"></div>
-      
+
       <div class="field">
         <label>Портрет (ссылка или загрузка)</label>
         <div style="display:flex;gap:8px;margin-bottom:8px">
@@ -841,10 +925,10 @@ function renderAdminForm(){
       </div>
 
       <div class="field"><label>Краткое описание</label><textarea oninput="adminEditing.desc = this.value">${esc(e.desc||'')}</textarea></div>
-      
+
       <div class="section-title">Базовые статы</div>
       <div class="stats-grid">${['HP','ATK','DEF','SPD','ACC','RES','CDMG'].map(k=>`<div class="field"><label>${k}</label><input type="number" value="${Number(e.base?.[k]) || 0}" oninput="adminEditing.base.${k} = +this.value || 0"></div>`).join("")}</div>
-      
+
       <div class="section-title">Способности (${(adminSkills||[]).length})</div>
       ${(adminSkills||[]).map((s,i)=>`
         <div class="skill-editor"><div class="skill-editor-head"><span>Способность ${i+1}</span><button type="button" class="admin-btn danger" onclick="adminRemoveSkill(${i})">Удалить</button></div>
@@ -853,7 +937,7 @@ function renderAdminForm(){
           <div class="field"><label>Описание</label><textarea oninput="adminSkills[${i}].desc = this.value">${esc(s.desc||'')}</textarea></div>
         </div>`).join("")}
       <button type="button" class="btn secondary" onclick="adminAddSkill()">+ Добавить способность</button>
-      
+
       <div class="section-title">Сборка</div>
       <div class="field">
         <label>Изображение сборки (ссылка или загрузка)</label>
@@ -865,7 +949,7 @@ function renderAdminForm(){
         ${buildSrc(e) ? `<div class="build-preview" id="buildPreview"><img src="${esc(buildSrc(e))}" alt="build"></div>` : `<div id="buildPreview"></div>`}
       </div>
       <div class="field" style="margin-top:10px"><label>Описание сборки</label><textarea oninput="adminEditing.buildDesc = this.value">${esc(e.buildDesc||'')}</textarea></div>
-      
+
       <button type="button" class="btn" onclick="adminSaveForm()" style="margin-top:16px">${saveLabel}</button>
     </div>
   `;
@@ -1009,109 +1093,36 @@ function renderMore(){
     {name:"💎 Донат и услуги", sub:"Прайс", href:LINKS.praice, accent:true}, {name:"Сообщество (чат)", sub:"@raidShadowLegend", href:LINKS.chat},
     {name:"Правила чата и библиотеки", sub:"telegra.ph", href:LINKS.rules}, {name:"Кланы → Набор", sub:"@raidSL_clan", href:LINKS.clansJoin},
     {name:"Кланы → Поиск", sub:"@toooyaaa_s_clans", href:LINKS.clansSearch}, {name:"Канал библиотеки", sub:"@toooyaaa_s_channel", href:LINKS.channel},
-    {name:"О приложении", sub:"v4.4 · Bot Admin Control"}
+    {name:"О приложении", sub:"v4.5 · Admin Panel Fixed"}
   ];
   return items.map(i=>i.href ? `<a class="list-item" href="${i.href}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit;${i.accent?'border-color:rgba(78,161,255,.35)':''}"><div><div class="name">${i.name}</div><div class="sub">${i.sub}</div></div><span style="margin-left:auto;color:var(--muted);font-size:14px">›</span></a>` : `<div class="list-item" style="cursor:default"><div><div class="name">${i.name}</div><div class="sub">${i.sub}</div></div></div>`).join("");
-}
-  /* ============ УПРАВЛЕНИЕ АДМИНАМИ ============ */
-async function adminAddUser() {
-  if(!isAdmin()) return;
-  const input = document.getElementById("newAdminInput");
-  const userIdStr = input.value.trim();
-  const userId = Number(userIdStr);
-  
-  if(!userId || userId <= 0) { showToast("Введите корректный Telegram ID"); return; }
-
-  showToast("Добавляю админа...");
-  try {
-    // Используем эндпоинт /api/save с action "add_admin", который нужно добавить в bot.py
-    // Но пока используем хак через saveToGist если он поддерживает, или прямой запрос
-    // Для надежности лучше использовать прямой вызов API, если эндпоинт есть.
-    // В текущем bot.py нет эндпоинта add_admin, поэтому мы можем реализовать его через
-    // специальный action в /api/save или создать новый. 
-    
-    // ВАРИАНТ БЫСТРЫЙ: Если ты не хочешь менять bot.py прямо сейчас, 
-    // эта функция будет работать только когда мы добавим эндпоинт.
-    // Давай предположим, что мы добавили эндпоинт /api/admins (см. инструкцию ниже)
-    
-    const res = await fetch(BOT_API_URL + "/api/admins", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ action: "add", user_id: userId })
-    });
-    const data = await res.json();
-    if(data.ok) {
-        input.value = "";
-        showToast("✅ Админ добавлен");
-        await loadAdminsFromApi(); // Обновляем список
-        render();
-    } else {
-        showToast("❌ " + (data.error || "Ошибка"));
-    }
-  } catch(e) { showToast("Ошибка сети: " + e.message); }
-}
-
-async function adminRemoveUser(userId) {
-  if(!isAdmin() || !confirm(`Удалить админа ${userId}?`)) return;
-  
-  showToast("Удаляю...");
-  try {
-    const res = await fetch(BOT_API_URL + "/api/admins", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ action: "remove", user_id: userId })
-    });
-    const data = await res.json();
-    if(data.ok) {
-        showToast("✅ Удалено");
-        await loadAdminsFromApi();
-        render();
-    } else {
-        showToast("❌ " + (data.error || "Ошибка"));
-    }
-  } catch(e) { showToast("Ошибка сети: " + e.message); }
-}
-
-function renderAdminList(){
-  // Здесь мы будем отображать список админов. 
-  // Так как у нас пока нет функции загрузки списка админов во фронтенд,
-  // сделаем заглушку с полем ввода.
-  return `
-    <div class="admin-title">Управление администраторами</div>
-    <div class="field" style="display:flex;gap:8px">
-      <input id="newAdminInput" type="number" placeholder="Telegram ID пользователя" style="flex:1">
-      <button class="btn" style="width:auto;margin:0" onclick="adminAddUser()">Добавить</button>
-    </div>
-    <div class="note" style="margin-top:10px">
-      ℹ️ Чтобы увидеть полный список админов, нужно добавить эндпоинт GET /api/admins в bot.py.<br>
-      Сейчас работает только добавление по ID.
-    </div>
-  `;
 }
 
 /* СТАРТ */
 async function initApp(){
   try {
-    if(window.Telegram && Telegram.WebApp){ 
-        Telegram.WebApp.ready(); 
-        Telegram.WebApp.expand(); 
+    if(window.Telegram && Telegram.WebApp){
+      Telegram.WebApp.ready();
+      Telegram.WebApp.expand();
     }
-    
+
     document.getElementById("main").innerHTML = '<div class="loading">Загружаю данные...</div>';
-    
-    loadShards(); 
-    await initData(); 
-    
-    // Убран вызов loadAdmins(), так как эта функция не определена
-    
-    render();
+
+    loadShards();
+    await initData();
+
+    // ИСПРАВЛЕНО: подгружаем список админов при старте, если мы админ и API доступен
+    if (isAdmin() && apiConfigured()) {
+      await loadAdminsFromApi();
+    } else {
+      render();
+    }
   } catch(e) {
     console.error("Критическая ошибка:", e);
     document.getElementById("main").innerHTML = `<div class="note danger" style="margin:20px"><b>Ошибка загрузки</b><br>${e.message}<br><br>Попробуйте перезагрузить приложение.</div><button class="btn" onclick="location.reload()" style="margin:20px; width:calc(100% - 40px)">Обновить</button>`;
   }
 }
-initApp();  
+initApp();
 </script>
 </body>
 </html>
-
